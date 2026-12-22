@@ -3,17 +3,34 @@ Set WINDRES=/path/to/llvm-windres to also rebuild the Windows resource object.""
 import os, pathlib, struct, subprocess, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOP, BOTTOM = (0x2A, 0x23, 0x55), (0x14, 0x10, 0x2B)
-TEAL, GOLD = (0x3A, 0xDB, 0xBC), (0xFF, 0xC9, 0x5C)
-# On a 108-unit canvas: three blocks in place and a fourth about to land.
-BLOCKS = [(32, 32, TEAL), (32, 56, TEAL), (56, 56, TEAL), (58, 30, GOLD)]
-SIZE, RADIUS = 20, 6
+TOP, BOTTOM = (0x22, 0x1D, 0x45), (0x0F, 0x0C, 0x22)
+# An isometric cube on a 108-unit canvas, one quad per visible face.
+C, T, UR, LR, B, LL, UL = (54, 54), (54, 26), (78.2, 40), (78.2, 68), (54, 82), (29.8, 68), (29.8, 40)
+GAP = 0.91  # each face shrinks toward its middle, leaving a thin seam
+
+
+def face(*points):
+    cx, cy = (sum(v) / len(points) for v in zip(*points))
+    return [(cx + (x - cx) * GAP, cy + (y - cy) * GAP) for x, y in points]
+
+
+FACES = [
+    (face(T, UR, C, UL), (0xFF, 0xCB, 0x5E)),  # top, gold
+    (face(UL, C, B, LL), (0x3A, 0xDB, 0xBC)),  # left, mint
+    (face(C, UR, LR, B), (0x7C, 0x74, 0xF0)),  # right, iris
+]
 
 
 def inside(x, y, left, top, size, r):
     dx = max(left + r - x, 0, x - (left + size - r))
     dy = max(top + r - y, 0, y - (top + size - r))
     return dx * dx + dy * dy <= r * r
+
+
+def in_face(x, y, points):
+    # Convex polygon with clockwise corners (y grows downwards).
+    return all((bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0
+               for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]))
 
 
 def render(n):
@@ -31,8 +48,8 @@ def render(n):
                         continue
                     t = (y - 14) / 80
                     color = [a + (b - a) * t for a, b in zip(TOP, BOTTOM)]
-                    for left, top, c in BLOCKS:
-                        if inside(x, y, left, top, SIZE, RADIUS):
+                    for points, c in FACES:
+                        if in_face(x, y, points):
                             color = c
                     acc = [a + b for a, b in zip(acc, color)]
                     hits += 1
@@ -59,12 +76,6 @@ def ico(sizes):
     return head + b''.join(images)
 
 
-def square(left, top, size, r):
-    s = size - 2 * r
-    return (f'M{left + r},{top}h{s}a{r},{r} 0 0 1 {r},{r}v{s}a{r},{r} 0 0 1 -{r},{r}'
-            f'h-{s}a{r},{r} 0 0 1 -{r},-{r}v-{s}a{r},{r} 0 0 1 {r},-{r}z')
-
-
 def write(path, data):
     path = ROOT / path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -81,8 +92,10 @@ if os.environ.get('WINDRES'):
     subprocess.run([os.environ['WINDRES'], '--target=pe-x86-64', 'kubiko.rc', '-O', 'coff', '-o', 'icon.o'],
                    cwd=ROOT / 'windows', check=True)
 
-paths = ''.join(f'    <path android:fillColor="{hexa(c)}" android:pathData="{square(x, y, SIZE, RADIUS)}" />\n'
-                for x, y, c in BLOCKS)
+paths = ''.join(
+    f'    <path android:fillColor="{hexa(c)}" android:pathData="M'
+    + 'L'.join(f'{x:.2f},{y:.2f}' for x, y in points) + 'z" />\n'
+    for points, c in FACES)
 write('android/res/drawable/icon_foreground.xml',
       '<?xml version="1.0" encoding="utf-8"?>\n<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
       '    android:width="108dp" android:height="108dp"\n'

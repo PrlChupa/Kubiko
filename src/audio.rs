@@ -47,10 +47,15 @@ fn freq(midi: i32) -> f32 {
 }
 
 fn jingle(notes: &[i32], step: f32, len: f32, gain: f32) -> Vec<u8> {
+    tone(notes, step, len, gain, 0.018)
+}
+
+/// Notes `step` seconds apart; a longer `attack` makes a softer onset.
+fn tone(notes: &[i32], step: f32, len: f32, gain: f32, attack: f32) -> Vec<u8> {
     let total = step * notes.len() as f32 + len;
     let mut buf = vec![0.0; (total * RATE as f32) as usize];
     for (i, &n) in notes.iter().enumerate() {
-        note(&mut buf, i as f32 * step, freq(n), len, gain, 0.018);
+        note(&mut buf, i as f32 * step, freq(n), len, gain, attack);
     }
     wav(&buf)
 }
@@ -99,8 +104,6 @@ pub struct Audio {
     pick: Option<Sound>,
     place: Option<Sound>,
     click: Option<Sound>,
-    rescue: Option<Sound>,
-    over: Option<Sound>,
     clear: Vec<Sound>,
 }
 
@@ -121,11 +124,10 @@ impl Audio {
         }
         Audio {
             music,
-            pick: load(jingle(&[67], 0.0, 0.12, 0.07)).await,
-            place: load(jingle(&[52], 0.0, 0.18, 0.2)).await,
-            click: load(jingle(&[64], 0.0, 0.12, 0.09)).await,
-            rescue: load(jingle(&[55, 60, 64, 67], 0.12, 0.9, 0.11)).await,
-            over: load(jingle(&[64, 60, 57], 0.28, 0.9, 0.12)).await,
+            pick: load(tone(&[57], 0.0, 0.35, 0.035, 0.08)).await,
+            // Setting a block down: a low, airy chord that swells and fades.
+            place: load(tone(&[48, 55, 64], 0.015, 0.8, 0.045, 0.09)).await,
+            click: load(tone(&[64], 0.0, 0.16, 0.06, 0.03)).await,
             clear,
         }
     }
@@ -152,12 +154,6 @@ impl Audio {
     }
     pub fn click(&self, v: f32) {
         Self::play(&self.click, v);
-    }
-    pub fn rescue(&self, v: f32) {
-        Self::play(&self.rescue, v);
-    }
-    pub fn over(&self, v: f32) {
-        Self::play(&self.over, v);
     }
     pub fn clear(&self, combo: u32, v: f32) {
         let i = (combo.saturating_sub(1) as usize).min(self.clear.len().saturating_sub(1));

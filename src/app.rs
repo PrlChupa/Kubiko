@@ -21,7 +21,6 @@ enum Modal {
     None,
     Settings,
     Language,
-    Over,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -135,7 +134,6 @@ pub struct App {
     particles: Vec<Particle>,
     floaters: Vec<Floater>,
     shake: f32,
-    stuck_for: f32,
     fx: Rng,
     quit: bool,
 }
@@ -169,7 +167,6 @@ impl App {
             particles: Vec::new(),
             floaters: Vec::new(),
             shake: 0.0,
-            stuck_for: 0.0,
             fx: Rng(seed ^ 0x5EED),
             quit: false,
         }
@@ -216,7 +213,6 @@ impl App {
         self.floaters.clear();
         self.returning = None;
         self.shake = 0.0;
-        self.stuck_for = 0.0;
     }
 
     fn start(&mut self, fresh: bool) {
@@ -238,7 +234,6 @@ impl App {
                 self.save();
             }
             (_, Modal::Language) => self.open(Modal::Settings),
-            (_, Modal::Over) => self.goto(Screen::Home),
             (Screen::Play, _) => self.goto(Screen::Home),
             (Screen::Home, _) => {
                 if cfg!(target_os = "android") {
@@ -292,14 +287,12 @@ impl App {
                 }
                 self.update_effects(dt);
                 self.play_screen(p);
-                self.check_stuck(dt);
             }
         }
         match self.modal {
             Modal::None => {}
             Modal::Settings => self.settings_modal(tap, p),
             Modal::Language => self.language_modal(p),
-            Modal::Over => self.over_modal(tap),
         }
     }
 
@@ -426,7 +419,7 @@ impl App {
             self.goto(Screen::Home);
             return;
         }
-        if pressed && self.stuck_for == 0.0 {
+        if pressed {
             for slot in 0..3 {
                 let area = Rect::new(slot as f32 * l.slot_w, l.tray_y - 75.0, l.slot_w, 160.0);
                 if area.contains(p) && self.game.tray[slot].is_some() {
@@ -498,62 +491,13 @@ impl App {
                     t: -0.15,
                 });
             }
-            if mv.earned_rescue {
-                self.floaters.push(Floater {
-                    text: format!("+1 {}", t.rescue.trim_matches(['!', '¡', ' '])),
-                    pos: mid + vec2(0.0, 56.0),
-                    size: 24.0,
-                    color: self.painter.theme.accent,
-                    t: -0.3,
-                });
-            }
         }
-        if mv.dealt {
+        // New or swapped pieces slide into the tray.
+        if mv.dealt || mv.refreshed {
             self.deal_age = 0.0;
         }
         self.best = self.best.max(self.game.score);
         self.save();
-    }
-
-    /// When nothing fits, spend a rescue or end the game.
-    fn check_stuck(&mut self, dt: f32) {
-        if self.modal != Modal::None || self.game.has_move() {
-            self.stuck_for = 0.0;
-            return;
-        }
-        self.stuck_for += dt;
-        // Let the player see the situation first.
-        if self.stuck_for < 0.8 {
-            return;
-        }
-        self.stuck_for = 0.0;
-        let l = Layout::new(self.painter.view.h);
-        match self.game.rescue() {
-            Some(gone) => {
-                for (x, y, color) in gone {
-                    self.bursts.push(Burst { cell: (x, y), color, t: -0.02 * (x + y) as f32 });
-                }
-                self.floaters.push(Floater {
-                    text: self.text().rescue.into(),
-                    pos: vec2(W / 2.0, l.board.y + l.board.h / 2.0),
-                    size: 46.0,
-                    color: self.painter.theme.accent,
-                    t: 0.0,
-                });
-                self.shake = 9.0;
-                self.deal_age = 0.0;
-                self.audio.rescue(self.settings.sounds);
-                self.buzz(120);
-                self.save();
-            }
-            None => {
-                self.in_progress = false;
-                self.audio.over(self.settings.sounds);
-                self.buzz(200);
-                self.open(Modal::Over);
-                self.save();
-            }
-        }
     }
 
     fn update_effects(&mut self, dt: f32) {
@@ -648,14 +592,6 @@ impl App {
         let pulse = 1.0 + ((self.game.score as f32 - self.shown_score) / 200.0).min(0.2);
         pa.text(&format!("{:.0}", self.shown_score), W / 2.0, 62.0, 42.0, self.painter.theme.text, pulse, 220.0);
         pa.text(&format!("{}: {}", t.best, self.best), W / 2.0, 100.0, 16.0, self.painter.theme.gold, 1.0, 240.0);
-        // Rescues left.
-        for i in 0..self.game.rescues {
-            let x = 24.0 + i as f32 * 17.0;
-            pa.circle(x, 100.0, 6.0, self.painter.theme.accent);
-            pa.line(vec2(x - 3.5, 100.0), vec2(x + 3.5, 100.0), 2.0, self.painter.theme.well);
-            pa.line(vec2(x, 96.5), vec2(x, 103.5), 2.0, self.painter.theme.well);
-        }
-
         // Board.
         if self.shake > 0.3 {
             l.board.x += (self.age * 71.0).sin() * self.shake;
@@ -695,9 +631,6 @@ impl App {
                 }
                 if let Some(pop) = self.pops.iter().find(|pp| pp.cell == (x, y)) {
                     size *= 0.7 + 0.3 * ease_back(pop.t / 0.25);
-                }
-                if self.stuck_for > 0.0 || self.modal == Modal::Over {
-                    tint = Color::new(tint.r * 0.55, tint.g * 0.55, tint.b * 0.55, 1.0);
                 }
                 pa.tile(c.x, c.y, size, tint, 0.0);
             }
@@ -956,27 +889,5 @@ impl App {
         ring(12.0);
         ring(5.0);
         self.painter.line(c - vec2(12.0, 0.0), c + vec2(12.0, 0.0), 1.8, color);
-    }
-
-    fn over_modal(&mut self, mut tap: Option<Vec2>) {
-        let h = self.painter.view.h;
-        let t = self.text();
-        let k = ease_back(self.modal_age / 0.35);
-        self.painter.dim(0.7 * ease_out(self.modal_age / 0.3));
-        let top = h / 2.0 - 180.0 + (1.0 - k) * 80.0;
-        self.painter.rrect(Rect::new(30.0, top, 340.0, 360.0), 26.0, self.painter.theme.panel);
-        self.painter.text(t.game_over, W / 2.0, top + 50.0, 30.0, self.painter.theme.text, 1.0, 300.0);
-        let counted = self.game.score as f32 * ease_out(self.modal_age / 0.9);
-        self.painter.text(&format!("{counted:.0}"), W / 2.0, top + 120.0, 56.0, self.painter.theme.gold, 1.0, 300.0);
-        let best = format!("{}: {}", t.best, self.best);
-        self.painter.text(&best, W / 2.0, top + 170.0, 18.0, self.painter.theme.muted, 1.0, 300.0);
-        let age = self.modal_age - 0.4;
-        if self.button(Rect::new(70.0, top + 204.0, 260.0, 62.0), t.again, self.painter.theme.accent, age, &mut tap) {
-            self.start(true);
-            return;
-        }
-        if self.button(Rect::new(70.0, top + 282.0, 260.0, 52.0), t.home, self.painter.theme.well, age - 0.08, &mut tap) {
-            self.goto(Screen::Home);
-        }
     }
 }
