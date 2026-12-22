@@ -4,33 +4,30 @@ import os, pathlib, struct, subprocess, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOP, BOTTOM = (0x22, 0x1D, 0x45), (0x0F, 0x0C, 0x22)
-# An isometric cube on a 108-unit canvas, one quad per visible face.
-C, T, UR, LR, B, LL, UL = (54, 54), (54, 26), (78.2, 40), (78.2, 68), (54, 82), (29.8, 68), (29.8, 40)
-GAP = 0.91  # each face shrinks toward its middle, leaving a thin seam
-
-
-def face(*points):
-    cx, cy = (sum(v) / len(points) for v in zip(*points))
-    return [(cx + (x - cx) * GAP, cy + (y - cy) * GAP) for x, y in points]
-
-
-FACES = [
-    (face(T, UR, C, UL), (0xFF, 0xCB, 0x5E)),  # top, gold
-    (face(UL, C, B, LL), (0x3A, 0xDB, 0xBC)),  # left, mint
-    (face(C, UR, LR, B), (0x7C, 0x74, 0xF0)),  # right, iris
+MINT, GOLD, IRIS, WHITE = (0x3A, 0xDB, 0xBC), (0xFF, 0xCB, 0x5E), (0x7C, 0x74, 0xF0), (255, 255, 255)
+# The game in one picture, on a 108-unit canvas: a block drops into the last
+# free slot of a row. (x, y, width, height, radius, color, opacity)
+ITEMS = [
+    (25.5, 45.5, 17, 17, 4.5, IRIS, 1),
+    (25.5, 65.5, 17, 17, 4.5, MINT, 1),
+    (45.5, 65.5, 17, 17, 4.5, MINT, 1),
+    (65.5, 65.5, 17, 17, 4.5, WHITE, 0.14),  # the empty slot
+    (65.5, 38, 17, 17, 4.5, GOLD, 1),        # the falling block
+    (68.5, 27, 3, 8, 1.5, GOLD, 0.55),       # its trail
+    (76.5, 24, 3, 11, 1.5, GOLD, 0.55),
 ]
+FIT = 0.84  # keeps the corners inside round launcher masks
 
 
-def inside(x, y, left, top, size, r):
-    dx = max(left + r - x, 0, x - (left + size - r))
-    dy = max(top + r - y, 0, y - (top + size - r))
+def fitted():
+    for x, y, w, h, r, c, a in ITEMS:
+        yield 54 + (x - 54) * FIT, 54 + (y - 54) * FIT, w * FIT, h * FIT, r * FIT, c, a
+
+
+def inside(x, y, left, top, w, h, r):
+    dx = max(left + r - x, 0, x - (left + w - r))
+    dy = max(top + r - y, 0, y - (top + h - r))
     return dx * dx + dy * dy <= r * r
-
-
-def in_face(x, y, points):
-    # Convex polygon with clockwise corners (y grows downwards).
-    return all((bx - ax) * (y - ay) - (by - ay) * (x - ax) >= 0
-               for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]))
 
 
 def render(n):
@@ -44,13 +41,13 @@ def render(n):
                 for sx in range(k):
                     x = 14 + 80 * (px + (sx + 0.5) / k) / n
                     y = 14 + 80 * (py + (sy + 0.5) / k) / n
-                    if not inside(x, y, 14, 14, 80, 18):
+                    if not inside(x, y, 14, 14, 80, 80, 18):
                         continue
                     t = (y - 14) / 80
                     color = [a + (b - a) * t for a, b in zip(TOP, BOTTOM)]
-                    for points, c in FACES:
-                        if in_face(x, y, points):
-                            color = c
+                    for left, top, w, h, r, c, a in fitted():
+                        if inside(x, y, left, top, w, h, r):
+                            color = [old + (new - old) * a for old, new in zip(color, c)]
                     acc = [a + b for a, b in zip(acc, color)]
                     hits += 1
             row += bytes(round(a / hits) if hits else 0 for a in acc)
@@ -92,10 +89,15 @@ if os.environ.get('WINDRES'):
     subprocess.run([os.environ['WINDRES'], '--target=pe-x86-64', 'kubiko.rc', '-O', 'coff', '-o', 'icon.o'],
                    cwd=ROOT / 'windows', check=True)
 
+def rounded(x, y, w, h, r):
+    return (f'M{x + r:.2f},{y:.2f}h{w - 2 * r:.2f}a{r:.2f},{r:.2f} 0 0 1 {r:.2f},{r:.2f}'
+            f'v{h - 2 * r:.2f}a{r:.2f},{r:.2f} 0 0 1 {-r:.2f},{r:.2f}h{2 * r - w:.2f}'
+            f'a{r:.2f},{r:.2f} 0 0 1 {-r:.2f},{-r:.2f}v{2 * r - h:.2f}a{r:.2f},{r:.2f} 0 0 1 {r:.2f},{-r:.2f}z')
+
+
 paths = ''.join(
-    f'    <path android:fillColor="{hexa(c)}" android:pathData="M'
-    + 'L'.join(f'{x:.2f},{y:.2f}' for x, y in points) + 'z" />\n'
-    for points, c in FACES)
+    f'    <path android:fillColor="{hexa(c)}" android:fillAlpha="{a}" android:pathData="{rounded(x, y, w, h, r)}" />\n'
+    for x, y, w, h, r, c, a in fitted())
 write('android/res/drawable/icon_foreground.xml',
       '<?xml version="1.0" encoding="utf-8"?>\n<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
       '    android:width="108dp" android:height="108dp"\n'

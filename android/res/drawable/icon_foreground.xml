@@ -2,7 +2,11 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#FFCB5E" android:pathData="M54.00,27.26L76.02,40.00L54.00,52.74L31.98,40.00z" />
-    <path android:fillColor="#3ADBBC" android:pathData="M30.89,41.89L52.91,54.63L52.91,80.11L30.89,67.37z" />
-    <path android:fillColor="#7C74F0" android:pathData="M55.09,54.63L77.11,41.89L77.11,67.37L55.09,80.11z" />
+    <path android:fillColor="#7C74F0" android:fillAlpha="1" android:pathData="M33.84,46.86h6.72a3.78,3.78 0 0 1 3.78,3.78v6.72a3.78,3.78 0 0 1 -3.78,3.78h-6.72a3.78,3.78 0 0 1 -3.78,-3.78v-6.72a3.78,3.78 0 0 1 3.78,-3.78z" />
+    <path android:fillColor="#3ADBBC" android:fillAlpha="1" android:pathData="M33.84,63.66h6.72a3.78,3.78 0 0 1 3.78,3.78v6.72a3.78,3.78 0 0 1 -3.78,3.78h-6.72a3.78,3.78 0 0 1 -3.78,-3.78v-6.72a3.78,3.78 0 0 1 3.78,-3.78z" />
+    <path android:fillColor="#3ADBBC" android:fillAlpha="1" android:pathData="M50.64,63.66h6.72a3.78,3.78 0 0 1 3.78,3.78v6.72a3.78,3.78 0 0 1 -3.78,3.78h-6.72a3.78,3.78 0 0 1 -3.78,-3.78v-6.72a3.78,3.78 0 0 1 3.78,-3.78z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.14" android:pathData="M67.44,63.66h6.72a3.78,3.78 0 0 1 3.78,3.78v6.72a3.78,3.78 0 0 1 -3.78,3.78h-6.72a3.78,3.78 0 0 1 -3.78,-3.78v-6.72a3.78,3.78 0 0 1 3.78,-3.78z" />
+    <path android:fillColor="#FFCB5E" android:fillAlpha="1" android:pathData="M67.44,40.56h6.72a3.78,3.78 0 0 1 3.78,3.78v6.72a3.78,3.78 0 0 1 -3.78,3.78h-6.72a3.78,3.78 0 0 1 -3.78,-3.78v-6.72a3.78,3.78 0 0 1 3.78,-3.78z" />
+    <path android:fillColor="#FFCB5E" android:fillAlpha="0.55" android:pathData="M67.44,31.32h0.00a1.26,1.26 0 0 1 1.26,1.26v4.20a1.26,1.26 0 0 1 -1.26,1.26h0.00a1.26,1.26 0 0 1 -1.26,-1.26v-4.20a1.26,1.26 0 0 1 1.26,-1.26z" />
+    <path android:fillColor="#FFCB5E" android:fillAlpha="0.55" android:pathData="M74.16,28.80h0.00a1.26,1.26 0 0 1 1.26,1.26v6.72a1.26,1.26 0 0 1 -1.26,1.26h0.00a1.26,1.26 0 0 1 -1.26,-1.26v-6.72a1.26,1.26 0 0 1 1.26,-1.26z" />
 </vector>

@@ -201,17 +201,18 @@ impl Painter {
         let (top, bottom) = (self.theme.bg_top, self.theme.bg_bottom);
         clear_background(top);
         let (sw, sh) = (screen_width(), screen_height());
-        const BANDS: usize = 24;
-        for i in 0..BANDS {
-            let t = i as f32 / (BANDS - 1) as f32;
-            let c = Color::new(
-                top.r + (bottom.r - top.r) * t,
-                top.g + (bottom.g - top.g) * t,
-                top.b + (bottom.b - top.b) * t,
-                1.0,
-            );
-            draw_rectangle(0.0, sh * i as f32 / BANDS as f32, sw, sh / BANDS as f32 + 1.0, c);
-        }
+        // One quad with colored corners: a smooth gradient without stripes.
+        let corner = |x: f32, y: f32, c: Color| Vertex::new(x, y, 0.0, 0.0, 0.0, c);
+        draw_mesh(&Mesh {
+            vertices: vec![
+                corner(0.0, 0.0, top),
+                corner(sw, 0.0, top),
+                corner(sw, sh, bottom),
+                corner(0.0, sh, bottom),
+            ],
+            indices: vec![0, 1, 2, 0, 2, 3],
+            texture: None,
+        });
     }
 
     pub fn dim(&self, a: f32) {
@@ -282,20 +283,30 @@ impl Painter {
     /// Centered text. `zoom` animates it without rasterizing new glyph sizes;
     /// text wider than `max_w` is shrunk to fit.
     pub fn text(&self, text: &str, x: f32, y: f32, size: f32, color: Color, zoom: f32, max_w: f32) {
-        let px = (size * self.view.scale).round().max(1.0) as u16;
-        let m = measure_text(text, Some(&self.font), px, 1.0);
+        // Rasterize at the screen's real resolution: with Windows display scaling
+        // one logical unit covers several pixels, and upscaled glyphs look blurry.
+        let dpi = screen_dpi_scale().max(0.5);
+        let px = (size * self.view.scale * dpi).round().max(1.0) as u16;
+        let m = measure_text(text, Some(&self.font), px, 1.0 / dpi);
         let fit = (max_w * self.view.scale / m.width.max(1.0)).min(1.0);
         let k = fit * zoom;
         if k <= 0.01 {
             return;
         }
         let p = self.px(x, y);
+        let snap = |v: f32| (v * dpi).round() / dpi;
         draw_text_ex(
             text,
-            p.x - m.width * k / 2.0,
+            snap(p.x - m.width * k / 2.0),
             // Cap height is about 0.71 of the font size.
-            p.y + px as f32 * 0.355 * k,
-            TextParams { font: Some(&self.font), font_size: px, font_scale: k, color, ..Default::default() },
+            snap(p.y + px as f32 / dpi * 0.355 * k),
+            TextParams {
+                font: Some(&self.font),
+                font_size: px,
+                font_scale: k / dpi,
+                color,
+                ..Default::default()
+            },
         );
     }
 }

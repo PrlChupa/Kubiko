@@ -5,6 +5,7 @@ pub mod game;
 mod i18n;
 mod platform;
 mod settings;
+mod splash;
 
 use macroquad::prelude::*;
 
@@ -27,6 +28,7 @@ pub fn config() -> Conf {
 pub async fn run() {
     let mut app = app::App::new().await;
     while !app.should_quit() {
+        app.update_audio().await;
         app.frame();
         next_frame().await;
     }

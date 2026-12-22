@@ -1,11 +1,12 @@
 //! Screens, input and animations.
 
-use crate::audio::Audio;
+use crate::audio::{Audio, TRACKS};
 use crate::draw::{alpha, Painter, View, MIN_H, THEMES, W};
 use crate::game::{Game, Move, Piece, Rng, N};
 use crate::i18n::{Text, LANGS};
 use crate::platform;
 use crate::settings::{self, Settings};
+use crate::splash;
 use macroquad::prelude::*;
 
 const NAME: &str = "KUBIKO";
@@ -120,6 +121,8 @@ pub struct App {
     modal: Modal,
     age: f32,
     screen_age: f32,
+    /// Seconds into the start animation; `None` once it is over.
+    splash: Option<f32>,
     modal_age: f32,
     deal_age: f32,
     shown_score: f32,
@@ -141,11 +144,13 @@ pub struct App {
 impl App {
     pub async fn new() -> App {
         let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
-        let save = settings::parse(&platform::load(), &platform::locale());
+        let mut save = settings::parse(&platform::load(), &platform::locale());
         let in_progress = save.game.is_some();
-        App {
+        // A different tune greets the player at every start.
+        save.settings.track = (save.settings.track + 1) % TRACKS;
+        let app = App {
             painter: Painter::new(),
-            audio: Audio::new(save.settings.music).await,
+            audio: Audio::new(save.settings.music, save.settings.track).await,
             game: save.game.unwrap_or_else(|| Game::new(seed)),
             settings: save.settings,
             in_progress,
@@ -154,6 +159,7 @@ impl App {
             modal: Modal::None,
             age: 0.0,
             screen_age: 0.0,
+            splash: Some(0.0),
             modal_age: 0.0,
             deal_age: 0.0,
             shown_score: 0.0,
@@ -169,6 +175,16 @@ impl App {
             shake: 0.0,
             fx: Rng(seed ^ 0x5EED),
             quit: false,
+        };
+        app.save();
+        app
+    }
+
+    pub async fn update_audio(&mut self) {
+        self.audio.update(get_frame_time().min(0.05)).await;
+        if self.settings.track != self.audio.track() {
+            self.settings.track = self.audio.track();
+            self.save();
         }
     }
 
@@ -262,11 +278,11 @@ impl App {
         }
         // Sent by the Android activity when it leaves and returns to the screen.
         if is_key_pressed(KeyCode::F11) {
-            self.audio.set_music(0.0);
+            self.audio.set_muted(true);
             self.save();
         }
         if is_key_pressed(KeyCode::F12) {
-            self.audio.set_music(self.settings.music);
+            self.audio.set_muted(false);
         }
 
         let p = self.painter.view.pointer();
@@ -275,6 +291,13 @@ impl App {
         let mut tap = pressed.then_some(p);
 
         self.painter.background();
+        if let Some(t) = self.splash {
+            let t = t + dt;
+            splash::draw(&self.painter, t);
+            self.splash = (t < splash::LENGTH && tap.is_none()).then_some(t);
+            self.screen_age = 0.0;
+            return;
+        }
         match self.screen {
             Screen::Home => {
                 let mut t = if self.modal == Modal::None { tap.take() } else { None };
@@ -737,7 +760,29 @@ impl App {
                 Slider::Music => self.settings.music,
                 Slider::Sounds => self.settings.sounds,
             };
-            self.painter.text(label, W / 2.0, y, 18.0, self.painter.theme.muted, 1.0, 280.0);
+            if which == Slider::Music {
+                let title = format!("{label} {}/{TRACKS}", self.audio.track() + 1);
+                self.painter.text(&title, W / 2.0, y, 18.0, self.painter.theme.muted, 1.0, 190.0);
+                // Arrows step through the tunes.
+                for (x, step) in [(82.0f32, TRACKS - 1), (318.0, 1)] {
+                    let d = if step == 1 { 1.0 } else { -1.0 };
+                    self.painter.circle(x, y, 17.0, self.painter.theme.well);
+                    self.painter.triangle(
+                        vec2(x - 4.0 * d, y - 7.0),
+                        vec2(x + 7.0 * d, y),
+                        vec2(x - 4.0 * d, y + 7.0),
+                        self.painter.theme.text,
+                    );
+                    if tap.is_some_and(|p| p.distance(vec2(x, y)) < 22.0) {
+                        tap = None;
+                        self.audio.select(self.audio.track() + step);
+                        self.audio.click(self.settings.sounds);
+                        self.buzz(10);
+                    }
+                }
+            } else {
+                self.painter.text(label, W / 2.0, y, 18.0, self.painter.theme.muted, 1.0, 280.0);
+            }
             self.painter.rrect(Rect::new(x0, y + 26.0, width, 10.0), 5.0, self.painter.theme.well);
             self.painter.rrect(Rect::new(x0, y + 26.0, width * value, 10.0), 5.0, self.painter.theme.accent);
             self.painter.circle(x0 + width * value, y + 31.0, 14.0, self.painter.theme.text);

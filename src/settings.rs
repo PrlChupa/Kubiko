@@ -1,5 +1,6 @@
 //! Player preferences and record, stored as `key=value` lines.
 
+use crate::audio::TRACKS;
 use crate::draw::THEMES;
 use crate::game::Game;
 use crate::i18n::{self, LANGS};
@@ -7,6 +8,8 @@ use crate::i18n::{self, LANGS};
 pub struct Settings {
     pub lang: usize,
     pub theme: usize,
+    /// The tune heard last; the next start moves on from it.
+    pub track: usize,
     pub music: f32,
     pub sounds: f32,
     pub vibration: bool,
@@ -25,6 +28,7 @@ pub fn parse(text: &str, locale: &str) -> Save {
         settings: Settings {
             lang: i18n::from_locale(locale),
             theme: 0,
+            track: TRACKS - 1,
             music: 0.4,
             sounds: 0.6,
             vibration: true,
@@ -39,6 +43,7 @@ pub fn parse(text: &str, locale: &str) -> Save {
         match k {
             "lang" => s.lang = LANGS.iter().position(|l| l.code == v).unwrap_or(s.lang),
             "theme" => s.theme = v.parse().ok().filter(|&i| i < THEMES.len()).unwrap_or(0),
+            "track" => s.track = v.parse().ok().filter(|&i| i < TRACKS).unwrap_or(s.track),
             "music" => s.music = volume(v, s.music),
             "sounds" => s.sounds = volume(v, s.sounds),
             "vibration" => s.vibration = v != "0",
@@ -52,8 +57,8 @@ pub fn parse(text: &str, locale: &str) -> Save {
 
 pub fn serialize(s: &Settings, best: u32, game: Option<&Game>) -> String {
     let mut out = format!(
-        "lang={}\ntheme={}\nmusic={}\nsounds={}\nvibration={}\nbest={best}\n",
-        LANGS[s.lang].code, s.theme, s.music, s.sounds, s.vibration as u8,
+        "lang={}\ntheme={}\ntrack={}\nmusic={}\nsounds={}\nvibration={}\nbest={best}\n",
+        LANGS[s.lang].code, s.theme, s.track, s.music, s.sounds, s.vibration as u8,
     );
     if let Some(game) = game {
         out += &format!("game={}\n", game.serialize());
@@ -67,10 +72,11 @@ mod tests {
 
     #[test]
     fn every_setting_survives_a_restart() {
-        let s = Settings { lang: 4, theme: 3, music: 0.0, sounds: 0.25, vibration: false };
+        let s = Settings { lang: 4, theme: 3, track: 2, music: 0.0, sounds: 0.25, vibration: false };
         let back = parse(&serialize(&s, 77, None), "ru-RU");
         assert_eq!(back.settings.lang, 4);
         assert_eq!(back.settings.theme, 3);
+        assert_eq!(back.settings.track, 2);
         assert_eq!(back.settings.music, 0.0);
         assert_eq!(back.settings.sounds, 0.25);
         assert!(!back.settings.vibration);
