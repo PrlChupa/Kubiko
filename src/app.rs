@@ -1,0 +1,938 @@
+//! Screens, input and animations.
+
+use crate::audio::Audio;
+use crate::draw::{alpha, Painter, View, ACCENT, BLOCKS, CELL, GOLD, MIN_H, MUTED, PANEL, W, WELL};
+use crate::game::{Game, Move, Piece, Rng, N};
+use crate::i18n::{self, Text, LANGS};
+use crate::platform;
+use macroquad::prelude::*;
+
+const NAME: &str = "KUBIKO";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Screen {
+    Language,
+    Home,
+    Play,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Modal {
+    None,
+    Settings,
+    Over,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slider {
+    Music,
+    Sounds,
+}
+
+struct Settings {
+    lang: usize,
+    music: f32,
+    sounds: f32,
+    vibration: bool,
+}
+
+struct Drag {
+    slot: usize,
+    /// 0 → 1 as the piece grows out of the tray.
+    lift: f32,
+}
+
+/// A tray piece flying back after a refused drop.
+struct Return {
+    slot: usize,
+    from: Vec2,
+    t: f32,
+}
+
+struct Pop {
+    cell: (usize, usize),
+    t: f32,
+}
+
+struct Burst {
+    cell: (usize, usize),
+    color: u8,
+    t: f32,
+}
+
+struct Particle {
+    pos: Vec2,
+    vel: Vec2,
+    color: Color,
+    life: f32,
+    size: f32,
+    spin: f32,
+}
+
+struct Floater {
+    text: String,
+    pos: Vec2,
+    size: f32,
+    color: Color,
+    t: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Layout {
+    cell: f32,
+    board: Rect,
+    tray_y: f32,
+    slot_w: f32,
+}
+
+impl Layout {
+    fn new(h: f32) -> Layout {
+        let cell = 46.0;
+        let side = cell * N as f32;
+        let spare = (h - MIN_H).max(0.0);
+        let board = Rect::new((W - side) / 2.0, 144.0 + spare * 0.4, side, side);
+        Layout { cell, board, tray_y: board.y + side + 92.0 + spare * 0.2, slot_w: W / 3.0 }
+    }
+
+    fn cell_center(&self, x: usize, y: usize) -> Vec2 {
+        vec2(
+            self.board.x + (x as f32 + 0.5) * self.cell,
+            self.board.y + (y as f32 + 0.5) * self.cell,
+        )
+    }
+
+    fn slot_center(&self, slot: usize) -> Vec2 {
+        vec2((slot as f32 + 0.5) * self.slot_w, self.tray_y)
+    }
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// Overshoots a little before settling.
+fn ease_back(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + 2.7 * t * t * t + 1.7 * t * t
+}
+
+pub struct App {
+    painter: Painter,
+    audio: Audio,
+    settings: Settings,
+    game: Game,
+    in_progress: bool,
+    best: u32,
+    screen: Screen,
+    modal: Modal,
+    age: f32,
+    screen_age: f32,
+    modal_age: f32,
+    deal_age: f32,
+    shown_score: f32,
+    drag: Option<Drag>,
+    slider: Option<Slider>,
+    returning: Option<Return>,
+    pops: Vec<Pop>,
+    bursts: Vec<Burst>,
+    particles: Vec<Particle>,
+    floaters: Vec<Floater>,
+    shake: f32,
+    stuck_for: f32,
+    fx: Rng,
+    quit: bool,
+}
+
+impl App {
+    pub async fn new() -> App {
+        let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
+        let mut settings = Settings {
+            lang: i18n::from_locale(&platform::locale()),
+            music: 0.5,
+            sounds: 0.8,
+            vibration: true,
+        };
+        let (mut best, mut game, mut chosen) = (0, None, false);
+        for line in platform::load().lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k {
+                "lang" => {
+                    if let Some(i) = LANGS.iter().position(|l| l.code == v) {
+                        settings.lang = i;
+                        chosen = true;
+                    }
+                }
+                "music" => settings.music = v.parse().unwrap_or(0.5),
+                "sounds" => settings.sounds = v.parse().unwrap_or(0.8),
+                "vibration" => settings.vibration = v != "0",
+                "best" => best = v.parse().unwrap_or(0),
+                "game" => game = Game::deserialize(v),
+                _ => {}
+            }
+        }
+        let in_progress = game.is_some();
+        App {
+            painter: Painter::new(),
+            audio: Audio::new(settings.music).await,
+            game: game.unwrap_or_else(|| Game::new(seed)),
+            settings,
+            in_progress,
+            best,
+            screen: if chosen { Screen::Home } else { Screen::Language },
+            modal: Modal::None,
+            age: 0.0,
+            screen_age: 0.0,
+            modal_age: 0.0,
+            deal_age: 0.0,
+            shown_score: 0.0,
+            drag: None,
+            slider: None,
+            returning: None,
+            pops: Vec::new(),
+            bursts: Vec::new(),
+            particles: Vec::new(),
+            floaters: Vec::new(),
+            shake: 0.0,
+            stuck_for: 0.0,
+            fx: Rng(seed ^ 0x5EED),
+            quit: false,
+        }
+    }
+
+    pub fn should_quit(&self) -> bool {
+        self.quit
+    }
+
+    fn text(&self) -> &'static Text {
+        &LANGS[self.settings.lang]
+    }
+
+    fn save(&self) {
+        let s = &self.settings;
+        let mut out = format!(
+            "music={}\nsounds={}\nvibration={}\nbest={}\n",
+            s.music, s.sounds, s.vibration as u8, self.best
+        );
+        // The language is stored only once the player has picked one.
+        if self.screen != Screen::Language {
+            out += &format!("lang={}\n", self.text().code);
+        }
+        if self.in_progress {
+            out += &format!("game={}\n", self.game.serialize());
+        }
+        platform::store(&out);
+    }
+
+    fn buzz(&self, ms: u32) {
+        if self.settings.vibration {
+            platform::vibrate(ms);
+        }
+    }
+
+    fn goto(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.screen_age = 0.0;
+        self.modal = Modal::None;
+        self.drag = None;
+        self.save();
+    }
+
+    fn open(&mut self, modal: Modal) {
+        self.modal = modal;
+        self.modal_age = 0.0;
+        self.drag = None;
+        self.slider = None;
+    }
+
+    fn clear_effects(&mut self) {
+        self.pops.clear();
+        self.bursts.clear();
+        self.particles.clear();
+        self.floaters.clear();
+        self.returning = None;
+        self.shake = 0.0;
+        self.stuck_for = 0.0;
+    }
+
+    fn start(&mut self, fresh: bool) {
+        if fresh {
+            let seed = self.game.rng.next();
+            self.game = Game::new(seed);
+        }
+        self.in_progress = true;
+        self.shown_score = self.game.score as f32;
+        self.deal_age = 0.0;
+        self.clear_effects();
+        self.goto(Screen::Play);
+    }
+
+    fn back(&mut self) {
+        match (self.screen, self.modal) {
+            (_, Modal::Settings) => {
+                self.modal = Modal::None;
+                self.save();
+            }
+            (_, Modal::Over) => self.goto(Screen::Home),
+            (Screen::Play, _) => self.goto(Screen::Home),
+            (Screen::Language, _) => self.goto(Screen::Home),
+            (Screen::Home, _) => {
+                if cfg!(target_os = "android") {
+                    platform::to_background();
+                } else {
+                    self.quit = true;
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- frame
+
+    pub fn frame(&mut self) {
+        // Long stalls (app in background) must not teleport animations.
+        let dt = get_frame_time().min(0.05);
+        self.painter.view = View::current();
+        self.age += dt;
+        self.screen_age += dt;
+        self.modal_age += dt;
+        self.deal_age += dt;
+
+        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Back) {
+            self.back();
+        }
+        // Sent by the Android activity when it leaves and returns to the screen.
+        if is_key_pressed(KeyCode::F11) {
+            self.audio.set_music(0.0);
+            self.save();
+        }
+        if is_key_pressed(KeyCode::F12) {
+            self.audio.set_music(self.settings.music);
+        }
+
+        let p = self.painter.view.pointer();
+        let pressed = is_mouse_button_pressed(MouseButton::Left);
+        // A modal or a screen change swallows the press that caused it.
+        let mut tap = pressed.then_some(p);
+
+        self.painter.background();
+        match self.screen {
+            Screen::Language => self.language_screen(&mut tap),
+            Screen::Home => {
+                let mut t = if self.modal == Modal::None { tap.take() } else { None };
+                self.home_screen(&mut t);
+            }
+            Screen::Play => {
+                if self.modal == Modal::None {
+                    self.play_input(p, pressed, &mut tap);
+                    tap = None;
+                }
+                self.update_effects(dt);
+                self.play_screen(p);
+                self.check_stuck(dt);
+            }
+        }
+        match self.modal {
+            Modal::None => {}
+            Modal::Settings => self.settings_modal(tap, p),
+            Modal::Over => self.over_modal(tap),
+        }
+    }
+
+    // ---------------------------------------------------------------- widgets
+
+    /// A pill button that pops in `delay` seconds after `age`; true when tapped.
+    fn button(&self, r: Rect, label: &str, color: Color, age: f32, tap: &mut Option<Vec2>) -> bool {
+        let k = ease_back((age / 0.32).max(0.0));
+        if k <= 0.01 {
+            return false;
+        }
+        let hit = tap.is_some_and(|p| r.contains(p));
+        let held = is_mouse_button_down(MouseButton::Left) && r.contains(self.painter.view.pointer());
+        let k = k * if held { 0.96 } else { 1.0 };
+        let c = r.center();
+        let s = Rect::new(c.x - r.w * k / 2.0, c.y - r.h * k / 2.0, r.w * k, r.h * k);
+        let shade = Color::new(color.r * 0.65, color.g * 0.65, color.b * 0.65, 1.0);
+        self.painter.rrect(Rect::new(s.x, s.y + 4.0, s.w, s.h), s.h * 0.4, shade);
+        self.painter.rrect(s, s.h * 0.4, color);
+        let ink = if color == ACCENT || color == GOLD { WELL } else { WHITE };
+        self.painter.text(label, c.x, c.y, r.h * 0.4, ink, k, r.w - 20.0);
+        if hit {
+            *tap = None;
+            self.audio.click(self.settings.sounds);
+            self.buzz(10);
+        }
+        hit
+    }
+
+    fn gear(&self, c: Vec2, tap: &mut Option<Vec2>) -> bool {
+        let r = Rect::new(c.x - 24.0, c.y - 24.0, 48.0, 48.0);
+        self.painter.rrect(r, 16.0, PANEL);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_4;
+            let d = vec2(a.cos(), a.sin());
+            self.painter.line(c + d * 7.0, c + d * 14.0, 5.5, WHITE);
+        }
+        self.painter.circle(c.x, c.y, 10.0, WHITE);
+        self.painter.circle(c.x, c.y, 4.5, PANEL);
+        tap.is_some_and(|p| r.contains(p)) && {
+            *tap = None;
+            self.audio.click(self.settings.sounds);
+            true
+        }
+    }
+
+    fn logo(&self, y: f32) {
+        let letters: Vec<char> = NAME.chars().collect();
+        let step = 54.0;
+        let x0 = W / 2.0 - step * (letters.len() as f32 - 1.0) / 2.0;
+        for (i, ch) in letters.iter().enumerate() {
+            let k = ease_back((self.screen_age - i as f32 * 0.06) / 0.4);
+            let bob = (self.age * 2.2 + i as f32 * 0.7).sin() * 3.0;
+            let x = x0 + i as f32 * step;
+            let y = y + bob - (1.0 - k) * 40.0;
+            self.painter.tile(x, y, 52.0 * k, BLOCKS[i % BLOCKS.len()], 0.0);
+            self.painter.text(&ch.to_string(), x, y - 2.0, 32.0, WHITE, k, 50.0);
+        }
+    }
+
+    // ---------------------------------------------------------------- screens
+
+    fn language_screen(&mut self, tap: &mut Option<Vec2>) {
+        let h = self.painter.view.h;
+        self.logo(90.0);
+        self.painter.text(self.text().language, W / 2.0, 160.0, 22.0, MUTED, 1.0, 360.0);
+        let row_h = ((h - 200.0) / 7.0).min(66.0);
+        let mut picked = None;
+        for (i, l) in LANGS.iter().enumerate() {
+            let r = Rect::new(
+                24.0 + (i % 2) as f32 * 182.0,
+                190.0 + (i / 2) as f32 * row_h,
+                170.0,
+                row_h - 14.0,
+            );
+            let color = if i == self.settings.lang { ACCENT } else { PANEL };
+            if self.button(r, l.name, color, self.screen_age - i as f32 * 0.025, tap) {
+                picked = Some(i);
+            }
+        }
+        if let Some(i) = picked {
+            self.settings.lang = i;
+            // Leave the screen first so that `save` records the choice.
+            self.screen = Screen::Home;
+            self.goto(Screen::Home);
+        }
+    }
+
+    fn home_screen(&mut self, tap: &mut Option<Vec2>) {
+        let h = self.painter.view.h;
+        let t = self.text();
+        // Slowly drifting blocks behind the menu.
+        for i in 0..14 {
+            let fi = i as f32;
+            let y = (fi * 137.0 + self.age * (14.0 + fi % 4.0 * 6.0)) % (h + 80.0) - 40.0;
+            let x = (fi * 83.0 + 30.0) % W;
+            let c = alpha(BLOCKS[i % BLOCKS.len()], 0.12);
+            self.painter.tile(x, y, 24.0 + fi % 3.0 * 12.0, c, self.age * 0.2 + fi);
+        }
+        self.logo(h * 0.24);
+        self.painter.text(t.tagline, W / 2.0, h * 0.24 + 62.0, 18.0, MUTED, 1.0, 360.0);
+        if self.best > 0 {
+            let line = format!("{}: {}", t.best, self.best);
+            self.painter.text(&line, W / 2.0, h * 0.43, 24.0, GOLD, 1.0, 340.0);
+        }
+        let mut y = h * 0.52;
+        let age = self.screen_age;
+        if self.in_progress {
+            if self.button(Rect::new(80.0, y, 240.0, 64.0), t.resume, ACCENT, age - 0.15, tap) {
+                self.start(false);
+                return;
+            }
+            y += 82.0;
+        }
+        let (label, color) = if self.in_progress { (t.new_game, PANEL) } else { (t.play, ACCENT) };
+        if self.button(Rect::new(80.0, y, 240.0, 64.0), label, color, age - 0.22, tap) {
+            self.start(true);
+            return;
+        }
+        if self.button(Rect::new(80.0, y + 82.0, 240.0, 56.0), t.settings, PANEL, age - 0.29, tap) {
+            self.open(Modal::Settings);
+        }
+    }
+
+    // ---------------------------------------------------------------- playing
+
+    /// Where the dragged piece floats and the board cell it would snap to.
+    fn drag_target(&self, piece: Piece, p: Vec2, l: &Layout) -> (Vec2, Option<(usize, usize)>) {
+        let (w, h) = piece.size();
+        // Hover above the finger so it never hides the piece.
+        let center = vec2(p.x, p.y - 40.0 - h as f32 * l.cell / 2.0);
+        let gx = ((center.x - w as f32 * l.cell / 2.0 - l.board.x) / l.cell).round();
+        let gy = ((center.y - h as f32 * l.cell / 2.0 - l.board.y) / l.cell).round();
+        let cell = (gx >= 0.0 && gy >= 0.0)
+            .then_some((gx as usize, gy as usize))
+            .filter(|&(x, y)| self.game.can_place(piece, x, y));
+        (center, cell)
+    }
+
+    fn play_input(&mut self, p: Vec2, pressed: bool, tap: &mut Option<Vec2>) {
+        let l = Layout::new(self.painter.view.h);
+        if self.gear(vec2(W - 40.0, 44.0), tap) {
+            self.open(Modal::Settings);
+            return;
+        }
+        let home = Rect::new(16.0, 20.0, 48.0, 48.0);
+        if tap.is_some_and(|t| home.contains(t)) {
+            self.audio.click(self.settings.sounds);
+            self.goto(Screen::Home);
+            return;
+        }
+        if pressed && self.stuck_for == 0.0 {
+            for slot in 0..3 {
+                let area = Rect::new(slot as f32 * l.slot_w, l.tray_y - 75.0, l.slot_w, 160.0);
+                if area.contains(p) && self.game.tray[slot].is_some() {
+                    self.drag = Some(Drag { slot, lift: 0.0 });
+                    self.returning = None;
+                    self.audio.pick(self.settings.sounds);
+                    self.buzz(8);
+                }
+            }
+        }
+        if self.drag.is_some() && !is_mouse_button_down(MouseButton::Left) {
+            let Some(drag) = self.drag.take() else { return };
+            let Some(piece) = self.game.tray[drag.slot] else { return };
+            let (center, cell) = self.drag_target(piece, p, &l);
+            match cell.and_then(|(x, y)| self.game.place(drag.slot, x, y)) {
+                Some(mv) => self.on_move(mv, &l),
+                None => self.returning = Some(Return { slot: drag.slot, from: center, t: 0.0 }),
+            }
+        }
+    }
+
+    fn on_move(&mut self, mv: Move, l: &Layout) {
+        let v = self.settings.sounds;
+        for &cell in &mv.placed {
+            self.pops.push(Pop { cell, t: 0.0 });
+        }
+        let origin = mv.placed[0];
+        let at = mv
+            .placed
+            .iter()
+            .fold(Vec2::ZERO, |a, &(x, y)| a + l.cell_center(x, y))
+            / mv.placed.len() as f32;
+        self.floaters.push(Floater {
+            text: format!("+{}", mv.gained),
+            pos: at,
+            size: 24.0,
+            color: WHITE,
+            t: 0.0,
+        });
+        if mv.lines == 0 {
+            self.audio.place(v);
+            self.buzz(15);
+        } else {
+            self.audio.clear(mv.combo, v);
+            self.buzz(30 + 20 * mv.lines);
+            self.shake = 3.0 + 2.5 * mv.lines as f32;
+            for &(x, y, color) in &mv.cleared {
+                // The clearing wave spreads from where the piece landed.
+                let d = x.abs_diff(origin.0) + y.abs_diff(origin.1);
+                self.bursts.push(Burst { cell: (x, y), color, t: -(d as f32) * 0.025 });
+            }
+            let mid = vec2(W / 2.0, l.board.y + l.board.h / 2.0);
+            let t = self.text();
+            if mv.combo > 1 {
+                self.floaters.push(Floater {
+                    text: format!("{} x{}", t.combo, mv.combo),
+                    pos: mid,
+                    size: 44.0,
+                    color: GOLD,
+                    t: 0.0,
+                });
+            }
+            if mv.perfect {
+                self.floaters.push(Floater {
+                    text: t.perfect.into(),
+                    pos: mid - vec2(0.0, 56.0),
+                    size: 46.0,
+                    color: ACCENT,
+                    t: -0.15,
+                });
+            }
+            if mv.earned_rescue {
+                self.floaters.push(Floater {
+                    text: format!("+1 {}", t.rescue.trim_matches(['!', '¡', ' '])),
+                    pos: mid + vec2(0.0, 56.0),
+                    size: 24.0,
+                    color: ACCENT,
+                    t: -0.3,
+                });
+            }
+        }
+        if mv.dealt {
+            self.deal_age = 0.0;
+        }
+        self.best = self.best.max(self.game.score);
+        self.save();
+    }
+
+    /// When nothing fits, spend a rescue or end the game.
+    fn check_stuck(&mut self, dt: f32) {
+        if self.modal != Modal::None || self.game.has_move() {
+            self.stuck_for = 0.0;
+            return;
+        }
+        self.stuck_for += dt;
+        // Let the player see the situation first.
+        if self.stuck_for < 0.8 {
+            return;
+        }
+        self.stuck_for = 0.0;
+        let l = Layout::new(self.painter.view.h);
+        match self.game.rescue() {
+            Some(gone) => {
+                for (x, y, color) in gone {
+                    self.bursts.push(Burst { cell: (x, y), color, t: -0.02 * (x + y) as f32 });
+                }
+                self.floaters.push(Floater {
+                    text: self.text().rescue.into(),
+                    pos: vec2(W / 2.0, l.board.y + l.board.h / 2.0),
+                    size: 46.0,
+                    color: ACCENT,
+                    t: 0.0,
+                });
+                self.shake = 9.0;
+                self.deal_age = 0.0;
+                self.audio.rescue(self.settings.sounds);
+                self.buzz(120);
+                self.save();
+            }
+            None => {
+                self.in_progress = false;
+                self.audio.over(self.settings.sounds);
+                self.buzz(200);
+                self.open(Modal::Over);
+                self.save();
+            }
+        }
+    }
+
+    fn update_effects(&mut self, dt: f32) {
+        let l = Layout::new(self.painter.view.h);
+        for p in &mut self.pops {
+            p.t += dt;
+        }
+        self.pops.retain(|p| p.t < 0.25);
+
+        let mut born = Vec::new();
+        for b in &mut self.bursts {
+            let before = b.t;
+            b.t += dt;
+            if before < 0.0 && b.t >= 0.0 {
+                born.push((b.cell, b.color));
+            }
+        }
+        self.bursts.retain(|b| b.t < 0.28);
+        for ((x, y), color) in born {
+            for _ in 0..3 {
+                if self.particles.len() >= 400 {
+                    break;
+                }
+                let a = self.fx.below(628) as f32 / 100.0;
+                let speed = 60.0 + self.fx.below(190) as f32;
+                self.particles.push(Particle {
+                    pos: l.cell_center(x, y),
+                    vel: vec2(a.cos(), a.sin()) * speed - vec2(0.0, 90.0),
+                    color: BLOCKS[color as usize - 1],
+                    life: 0.45 + self.fx.below(35) as f32 / 100.0,
+                    size: 7.0 + self.fx.below(9) as f32,
+                    spin: a,
+                });
+            }
+        }
+        for p in &mut self.particles {
+            p.life -= dt;
+            p.vel.y += 620.0 * dt;
+            p.pos += p.vel * dt;
+            p.spin += dt * 7.0;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+        for f in &mut self.floaters {
+            f.t += dt;
+        }
+        self.floaters.retain(|f| f.t < 1.1);
+        if let Some(r) = &mut self.returning {
+            r.t += dt / 0.18;
+            if r.t >= 1.0 {
+                self.returning = None;
+            }
+        }
+        if let Some(d) = &mut self.drag {
+            d.lift = (d.lift + dt / 0.1).min(1.0);
+        }
+        self.shake *= (-9.0 * dt).exp();
+        let target = self.game.score as f32;
+        self.shown_score += (target - self.shown_score) * (1.0 - (-10.0 * dt).exp());
+        if (target - self.shown_score).abs() < 0.6 {
+            self.shown_score = target;
+        }
+    }
+
+    fn piece(&self, piece: Piece, center: Vec2, cell: f32, color: Color) {
+        let (w, h) = piece.size();
+        let origin = center - vec2(w as f32, h as f32) * cell / 2.0;
+        for &(x, y) in piece.cells() {
+            self.painter.tile(
+                origin.x + (x as f32 + 0.5) * cell,
+                origin.y + (y as f32 + 0.5) * cell,
+                cell * 0.96,
+                color,
+                0.0,
+            );
+        }
+    }
+
+    fn play_screen(&mut self, p: Vec2) {
+        let h = self.painter.view.h;
+        let t = self.text();
+        let mut l = Layout::new(h);
+        let pa = &self.painter;
+
+        // Header.
+        let home = Rect::new(16.0, 20.0, 48.0, 48.0);
+        pa.rrect(home, 16.0, PANEL);
+        pa.triangle(vec2(28.0, 43.0), vec2(40.0, 32.0), vec2(52.0, 43.0), WHITE);
+        pa.rrect(Rect::new(32.0, 42.0, 16.0, 14.0), 2.0, WHITE);
+        // The tap on the gear is handled with the rest of the input.
+        self.gear(vec2(W - 40.0, 44.0), &mut None);
+        pa.text(t.score, W / 2.0, 26.0, 15.0, MUTED, 1.0, 180.0);
+        let pulse = 1.0 + ((self.game.score as f32 - self.shown_score) / 200.0).min(0.2);
+        pa.text(&format!("{:.0}", self.shown_score), W / 2.0, 62.0, 42.0, WHITE, pulse, 220.0);
+        pa.text(&format!("{}: {}", t.best, self.best), W / 2.0, 100.0, 16.0, GOLD, 1.0, 240.0);
+        // Rescues left.
+        for i in 0..self.game.rescues {
+            let x = 24.0 + i as f32 * 17.0;
+            pa.circle(x, 100.0, 6.0, ACCENT);
+            pa.line(vec2(x - 3.5, 100.0), vec2(x + 3.5, 100.0), 2.0, WELL);
+            pa.line(vec2(x, 96.5), vec2(x, 103.5), 2.0, WELL);
+        }
+
+        // Board.
+        if self.shake > 0.3 {
+            l.board.x += (self.age * 71.0).sin() * self.shake;
+            l.board.y += (self.age * 57.0).cos() * self.shake;
+        }
+        let b = l.board;
+        pa.rrect(Rect::new(b.x - 10.0, b.y - 10.0, b.w + 20.0, b.h + 20.0), 18.0, PANEL);
+        pa.rrect(Rect::new(b.x - 4.0, b.y - 4.0, b.w + 8.0, b.h + 8.0), 12.0, WELL);
+
+        let dragged = self
+            .drag
+            .as_ref()
+            .and_then(|d| self.game.tray[d.slot].map(|piece| (d.slot, d.lift, piece)));
+        let target = dragged.and_then(|(_, _, piece)| {
+            let (_, cell) = self.drag_target(piece, p, &l);
+            cell.map(|(x, y)| (piece, x, y))
+        });
+        let (rows, cols) = target.map_or((0, 0), |(piece, x, y)| self.game.preview(piece, x, y));
+
+        for y in 0..N {
+            for x in 0..N {
+                let c = l.cell_center(x, y);
+                let s = l.cell - 4.0;
+                pa.rrect(Rect::new(c.x - s / 2.0, c.y - s / 2.0, s, s), 9.0, CELL);
+                let color = self.game.board[y][x];
+                if color == 0 {
+                    continue;
+                }
+                let mut tint = BLOCKS[color as usize - 1];
+                let mut size = l.cell * 0.96;
+                // Lines about to be completed light up in the dragged color.
+                if rows & (1 << y) != 0 || cols & (1 << x) != 0 {
+                    if let Some((piece, _, _)) = target {
+                        tint = BLOCKS[piece.color as usize - 1];
+                        size *= 1.0 + 0.04 * (self.age * 14.0).sin();
+                    }
+                }
+                if let Some(pop) = self.pops.iter().find(|pp| pp.cell == (x, y)) {
+                    size *= 0.7 + 0.3 * ease_back(pop.t / 0.25);
+                }
+                if self.stuck_for > 0.0 || self.modal == Modal::Over {
+                    tint = Color::new(tint.r * 0.55, tint.g * 0.55, tint.b * 0.55, 1.0);
+                }
+                pa.tile(c.x, c.y, size, tint, 0.0);
+            }
+        }
+        // Ghost of the drop position.
+        if let Some((piece, x, y)) = target {
+            for &(dx, dy) in piece.cells() {
+                let c = l.cell_center(x + dx as usize, y + dy as usize);
+                pa.tile(c.x, c.y, l.cell * 0.96, alpha(BLOCKS[piece.color as usize - 1], 0.4), 0.0);
+            }
+        }
+        for burst in &self.bursts {
+            let c = l.cell_center(burst.cell.0, burst.cell.1);
+            let color = BLOCKS[burst.color as usize - 1];
+            let k = (burst.t / 0.28).clamp(0.0, 1.0);
+            // Swell, flash white, vanish.
+            let size = l.cell * (1.0 + 0.25 * (k * 3.14).sin()) * (1.0 - k * k);
+            let flash = Color::new(
+                color.r + (1.0 - color.r) * k,
+                color.g + (1.0 - color.g) * k,
+                color.b + (1.0 - color.b) * k,
+                1.0 - k * 0.5,
+            );
+            pa.tile(c.x, c.y, size, flash, k * 0.8);
+        }
+
+        // Tray.
+        for slot in 0..3 {
+            let Some(piece) = self.game.tray[slot] else { continue };
+            if dragged.is_some_and(|d| d.0 == slot) {
+                continue;
+            }
+            let (pw, ph) = piece.size();
+            let small = (l.slot_w * 0.9 / pw.max(ph) as f32).min(24.0);
+            let k = ease_back((self.deal_age - slot as f32 * 0.07) / 0.3);
+            let mut center = l.slot_center(slot);
+            let mut size = small * k;
+            if let Some(r) = self.returning.as_ref().filter(|r| r.slot == slot) {
+                let e = ease_out(r.t);
+                center = r.from.lerp(center, e);
+                size = l.cell + (small - l.cell) * e;
+            }
+            let fits = crate::game::fits_anywhere(self.game.mask(), piece.shape);
+            let color = alpha(BLOCKS[piece.color as usize - 1], if fits { 1.0 } else { 0.35 });
+            self.piece(piece, center, size, color);
+        }
+        if self.game.score == 0 && self.drag.is_none() {
+            let a = 0.6 + 0.4 * (self.age * 3.0).sin();
+            pa.text(t.hint, W / 2.0, l.tray_y + 92.0, 15.0, alpha(MUTED, a), 1.0, 370.0);
+        }
+
+        for part in &self.particles {
+            let fade = (part.life * 3.0).min(1.0);
+            pa.tile(part.pos.x, part.pos.y, part.size * fade, alpha(part.color, fade), part.spin);
+        }
+        if let Some((slot, lift, piece)) = dragged {
+            let (center, _) = self.drag_target(piece, p, &l);
+            let (pw, ph) = piece.size();
+            let small = (l.slot_w * 0.9 / pw.max(ph) as f32).min(24.0);
+            let e = ease_out(lift);
+            let pos = l.slot_center(slot).lerp(center, e);
+            self.piece(piece, pos, small + (l.cell - small) * e, BLOCKS[piece.color as usize - 1]);
+        }
+        for f in &self.floaters {
+            if f.t < 0.0 {
+                continue;
+            }
+            let fade = ((1.1 - f.t) * 3.0).clamp(0.0, 1.0);
+            let y = f.pos.y - ease_out(f.t / 1.1) * 40.0;
+            let zoom = ease_back(f.t / 0.25);
+            pa.text(&f.text, f.pos.x, y + 2.0, f.size, alpha(BLACK, 0.5 * fade), zoom, 370.0);
+            pa.text(&f.text, f.pos.x, y, f.size, alpha(f.color, fade), zoom, 370.0);
+        }
+    }
+
+    // ---------------------------------------------------------------- modals
+
+    fn settings_modal(&mut self, mut tap: Option<Vec2>, p: Vec2) {
+        // The tap that opened the dialog must not press anything inside it.
+        if self.modal_age == 0.0 {
+            tap = None;
+        }
+        let h = self.painter.view.h;
+        let t = self.text();
+        let k = ease_out(self.modal_age / 0.25);
+        self.painter.dim(0.75 * k);
+        let top = h / 2.0 - 250.0 + (1.0 - k) * 60.0;
+        self.painter.rrect(Rect::new(30.0, top, 340.0, 500.0), 26.0, PANEL);
+        self.painter.text(t.settings, W / 2.0, top + 38.0, 28.0, WHITE, 1.0, 300.0);
+
+        if !is_mouse_button_down(MouseButton::Left) {
+            if self.slider.take().is_some() {
+                self.audio.click(self.settings.sounds);
+                self.save();
+            }
+        }
+        for (i, (which, label)) in [(Slider::Music, t.music), (Slider::Sounds, t.sounds)]
+            .into_iter()
+            .enumerate()
+        {
+            let y = top + 92.0 + i as f32 * 82.0;
+            let (x0, width) = (70.0, 260.0);
+            let value = match which {
+                Slider::Music => self.settings.music,
+                Slider::Sounds => self.settings.sounds,
+            };
+            self.painter.text(label, W / 2.0, y, 18.0, MUTED, 1.0, 280.0);
+            self.painter.rrect(Rect::new(x0, y + 26.0, width, 10.0), 5.0, WELL);
+            self.painter.rrect(Rect::new(x0, y + 26.0, width * value, 10.0), 5.0, ACCENT);
+            self.painter.circle(x0 + width * value, y + 31.0, 14.0, WHITE);
+            if tap.is_some_and(|p| Rect::new(x0 - 20.0, y + 10.0, width + 40.0, 44.0).contains(p)) {
+                self.slider = Some(which);
+            }
+            if self.slider == Some(which) {
+                let v = ((p.x - x0) / width).clamp(0.0, 1.0);
+                match which {
+                    Slider::Music => {
+                        self.settings.music = v;
+                        self.audio.set_music(v);
+                    }
+                    Slider::Sounds => self.settings.sounds = v,
+                }
+            }
+        }
+
+        let age = self.modal_age;
+        let state = if self.settings.vibration { t.on } else { t.off };
+        let label = format!("{}: {}", t.vibration, state);
+        let color = if self.settings.vibration { ACCENT } else { WELL };
+        if self.button(Rect::new(70.0, top + 260.0, 260.0, 52.0), &label, color, age, &mut tap) {
+            self.settings.vibration = !self.settings.vibration;
+            self.buzz(40);
+            self.save();
+        }
+        let label = format!("{}: {}", t.language, t.name);
+        if self.button(Rect::new(70.0, top + 328.0, 260.0, 52.0), &label, WELL, age, &mut tap) {
+            self.goto(Screen::Language);
+            return;
+        }
+        let playing = self.screen == Screen::Play;
+        if playing
+            && self.button(Rect::new(70.0, top + 406.0, 124.0, 56.0), t.new_game, WELL, age, &mut tap)
+        {
+            self.start(true);
+            return;
+        }
+        let done = if playing {
+            Rect::new(206.0, top + 406.0, 124.0, 56.0)
+        } else {
+            Rect::new(70.0, top + 406.0, 260.0, 56.0)
+        };
+        if self.button(done, t.done, GOLD, age, &mut tap) {
+            self.modal = Modal::None;
+            self.save();
+        }
+    }
+
+    fn over_modal(&mut self, mut tap: Option<Vec2>) {
+        let h = self.painter.view.h;
+        let t = self.text();
+        let k = ease_back(self.modal_age / 0.35);
+        self.painter.dim(0.7 * ease_out(self.modal_age / 0.3));
+        let top = h / 2.0 - 180.0 + (1.0 - k) * 80.0;
+        self.painter.rrect(Rect::new(30.0, top, 340.0, 360.0), 26.0, PANEL);
+        self.painter.text(t.game_over, W / 2.0, top + 50.0, 30.0, WHITE, 1.0, 300.0);
+        let counted = self.game.score as f32 * ease_out(self.modal_age / 0.9);
+        self.painter.text(&format!("{counted:.0}"), W / 2.0, top + 120.0, 56.0, GOLD, 1.0, 300.0);
+        let best = format!("{}: {}", t.best, self.best);
+        self.painter.text(&best, W / 2.0, top + 170.0, 18.0, MUTED, 1.0, 300.0);
+        let age = self.modal_age - 0.4;
+        if self.button(Rect::new(70.0, top + 204.0, 260.0, 62.0), t.again, ACCENT, age, &mut tap) {
+            self.start(true);
+            return;
+        }
+        if self.button(Rect::new(70.0, top + 282.0, 260.0, 52.0), t.home, WELL, age - 0.08, &mut tap) {
+            self.goto(Screen::Home);
+        }
+    }
+}
