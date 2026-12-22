@@ -456,11 +456,9 @@ impl App {
         let (w, h) = piece.size();
         // Hover above the finger so it never hides the piece.
         let center = vec2(p.x, p.y - 40.0 - h as f32 * l.cell / 2.0);
-        let gx = ((center.x - w as f32 * l.cell / 2.0 - l.board.x) / l.cell).round();
-        let gy = ((center.y - h as f32 * l.cell / 2.0 - l.board.y) / l.cell).round();
-        let cell = (gx >= 0.0 && gy >= 0.0)
-            .then_some((gx as usize, gy as usize))
-            .filter(|&(x, y)| self.game.can_place(piece, x, y));
+        let gx = (center.x - w as f32 * l.cell / 2.0 - l.board.x) / l.cell;
+        let gy = (center.y - h as f32 * l.cell / 2.0 - l.board.y) / l.cell;
+        let cell = self.game.snap(piece, gx, gy);
         (center, cell)
     }
 

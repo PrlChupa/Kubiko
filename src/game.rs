@@ -158,33 +158,12 @@ pub fn safe(m: Mask, shapes: &[usize]) -> bool {
     })
 }
 
-/// Worth of finishing this many lines with one piece. Several at once count
-/// for far more than the same lines one by one; a lone line earns nothing extra.
-fn reward(lines: u32) -> i32 {
-    [0, 0, 30, 140, 200, 240][lines.min(5) as usize]
-}
-
 /// How pleasant a board is to continue on: empty and without ragged edges.
 fn tidiness(m: Mask) -> i32 {
     const LEFT: Mask = 0x7F7F_7F7F_7F7F_7F7F;
     let across = ((m ^ (m >> 1)) & LEFT).count_ones();
     let down = ((m ^ (m >> 8)) & (Mask::MAX >> 8)).count_ones();
     -2 * m.count_ones() as i32 - 3 * (across + down) as i32
-}
-
-/// The best clear a single large piece could make here next.
-fn promise(m: Mask) -> i32 {
-    const LARGE: [usize; 7] = [11, 12, 14, 15, 16, 25, 26];
-    LARGE
-        .iter()
-        .flat_map(|&s| placements(s))
-        .filter(|&&p| p & m == 0)
-        .map(|&p| {
-            let (rows, cols) = full_lines(m | p);
-            reward(rows.count_ones() + cols.count_ones())
-        })
-        .max()
-        .unwrap_or(0)
 }
 
 /// Most lines this shape could finish on the board right now.
@@ -211,15 +190,18 @@ fn massive_tray(board: Mask) -> Option<[usize; 3]> {
         .filter(|s| s.0 >= MASSIVE)
         .collect();
     stars.sort_unstable_by(|a, b| b.cmp(a));
-    for alike in [false, true] {
+    // Different families, then just different shapes, then anything.
+    let rules: [fn(usize, usize) -> bool; 3] =
+        [|a, b| FAMILY[a] != FAMILY[b], |a, b| a != b, |_, _| true];
+    for differ in rules {
         for &(_, star) in &stars {
             let mut others: Vec<usize> = (0..SHAPES.len())
-                .filter(|&s| (alike || FAMILY[s] != FAMILY[star]) && safe(board, &[star, s]))
+                .filter(|&s| differ(s, star) && safe(board, &[star, s]))
                 .collect();
             others.sort_by_key(|&s| std::cmp::Reverse(SHAPES[s].len()));
             for (i, &a) in others.iter().enumerate() {
                 for &b in &others[i..] {
-                    if (alike || FAMILY[a] != FAMILY[b]) && safe(board, &[star, a, b]) {
+                    if differ(a, b) && safe(board, &[star, a, b]) {
                         return Some([star, a, b]);
                     }
                 }
@@ -229,14 +211,35 @@ fn massive_tray(board: Mask) -> Option<[usize; 3]> {
     None
 }
 
-/// A partly planned tray.
-#[derive(Clone, Copy)]
-struct Plan {
-    shapes: [usize; 3],
-    board: Mask,
-    /// Reward collected so far, and the estimate used for ranking.
-    earned: i32,
-    rank: i32,
+/// What a player in a hurry gets from a tray: the best-looking move of the
+/// moment, judged with small slips. The value counts lines cleared together,
+/// the board left over and the biggest clear waiting on it.
+fn quick_play(mut m: Mask, tray: &[usize; 3], rng: &mut Rng) -> i32 {
+    let mut left = *tray;
+    let mut earned = 0;
+    for n in (1..=3).rev() {
+        let mut best = (i32::MIN, 0, 0, 0);
+        for (i, &shape) in left[..n].iter().enumerate() {
+            for &p in placements(shape).iter().filter(|&&p| p & m == 0) {
+                let (rows, cols) = full_lines(m | p);
+                let gain = SHOW[(rows.count_ones() + cols.count_ones()).min(5) as usize];
+                let after = clear_full(m | p);
+                let slip = (rng.below(SLIP) + rng.below(SLIP)) as i32;
+                let value = gain + tidiness(after) + slip;
+                if value > best.0 {
+                    best = (value, gain, i, after);
+                }
+            }
+        }
+        if best.0 == i32::MIN {
+            break;
+        }
+        earned += best.1;
+        m = best.3;
+        left.swap(best.2, n - 1);
+    }
+    let next = (0..SHAPES.len()).map(|s| most_lines(m, s)).max().unwrap_or(0);
+    earned + tidiness(m) * TIDY + SHOW[next.min(5) as usize] * NEXT / 100
 }
 
 #[derive(Clone)]
@@ -269,11 +272,24 @@ pub struct Move {
     pub dealt: bool,
 }
 
-/// Tuned with the `rhythm` test below.
-const BEAM: usize = 24;
-const BULK: i32 = 6;
-const LUCK: u32 = 30;
-const SEEN: i32 = 12;
+// Tuned with the `Quick` player in the tests below.
+/// Worth of clearing this many lines with one move.
+const SHOW: [i32; 6] = [0, 10, 60, 160, 240, 300];
+/// Extra worth of a clear visible at once, without preparation, in percent.
+const VISIBLE: i32 = 100;
+/// Per cell of a piece, random spread, and penalty for a recent shape.
+const BULK: i32 = 8;
+const LUCK: u32 = 10;
+const SEEN: i32 = 8;
+/// Weights of the board left after a tray and, in percent, of the biggest
+/// clear waiting on it.
+const TIDY: i32 = 2;
+const NEXT: i32 = 100;
+/// Trays played through before choosing, and how many times each.
+const PLAYED: usize = 100;
+const RUNS: i32 = 4;
+/// How far off a player's judgement is in those playthroughs.
+const SLIP: u32 = 20;
 
 #[derive(Clone)]
 pub struct Game {
@@ -326,6 +342,17 @@ impl Game {
             Some(s) if s & self.mask() == 0 => full_lines(self.mask() | s),
             _ => (0, 0),
         }
+    }
+
+    /// The free place nearest to a piece held with its corner at `(x, y)`, in
+    /// cells: the exact cell below it, or a neighbour within reach.
+    pub fn snap(&self, piece: Piece, x: f32, y: f32) -> Option<(usize, usize)> {
+        const REACH: f32 = 0.85;
+        let far = |c: &(usize, usize)| (c.0 as f32 - x).hypot(c.1 as f32 - y);
+        (0..N * N)
+            .map(|i| (i % N, i / N))
+            .filter(|c| far(c) <= REACH && self.can_place(piece, c.0, c.1))
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
     }
 
     pub fn place(&mut self, slot: usize, x: usize, y: usize) -> Option<Move> {
@@ -411,10 +438,9 @@ impl Game {
     /// Among safe trays it prefers large pieces that together wipe out several
     /// lines at once, or prepare that for the next tray.
     fn choose(&mut self, board: Mask) -> [usize; 3] {
-        // The more crowded the board, the fewer trays are safe: search wider
-        // before settling for look-alikes or small pieces.
-        for (width, alike) in [(BEAM, false), (BEAM * 10, false), (BEAM * 10, true)] {
-            if let Some(mut shapes) = self.plan(board, width, alike) {
+        // Look-alikes only if nothing else is safe.
+        for alike in [false, true] {
+            if let Some(mut shapes) = self.plan(board, alike) {
                 if !shapes.iter().any(|&s| most_lines(board, s) >= MASSIVE) {
                     shapes = massive_tray(board).unwrap_or(shapes);
                 }
@@ -445,77 +471,46 @@ impl Game {
         tray
     }
 
-    /// Plan whole trays: play three pieces in a row in the best places, keeping
-    /// the `width` most promising lines of play (beam search), and return the
-    /// best safe tray. Pieces come from different families unless `alike`.
-    fn plan(&mut self, board: Mask, width: usize, alike: bool) -> Option<[usize; 3]> {
-        let clash = |a: usize, b: usize| a == b || (!alike && FAMILY[a] == FAMILY[b]);
+    /// The best safe tray: one whose big clear is visible right away, of large
+    /// pieces, that leaves a tidy board even when played in a hurry.
+    /// Pieces come from different families unless `alike`.
+    fn plan(&mut self, board: Mask, alike: bool) -> Option<[usize; 3]> {
+        const S: usize = SHAPES.len();
         // Luck and recent trays shift each shape's appeal, so games differ.
-        let appeal: Vec<i32> = (0..SHAPES.len())
-            .map(|s| {
-                let seen = self.recent.iter().filter(|&&r| r == s).count() as i32;
-                BULK * SHAPES[s].len() as i32 + self.rng.below(LUCK) as i32 - SEEN * seen
-            })
-            .collect();
+        let mut appeal = [0; S];
+        let mut show = [0; S];
+        for s in 0..S {
+            let seen = self.recent.iter().filter(|&&r| r == s).count() as i32;
+            appeal[s] = BULK * SHAPES[s].len() as i32 + self.rng.below(LUCK) as i32 - SEEN * seen;
+            show[s] = SHOW[most_lines(board, s).min(5) as usize] * VISIBLE / 100;
+        }
         // A tray can only be safe if each pair in it is.
-        let mut pairs = [[None; SHAPES.len()]; SHAPES.len()];
-        let mut beam = vec![Plan { shapes: [0; 3], board, earned: 0, rank: 0 }];
-        for n in 0..3 {
-            let mut next = Vec::with_capacity(beam.len() * SHAPES.len());
-            for plan in &beam {
-                for shape in 0..SHAPES.len() {
-                    let fits_with = |&s: &usize| {
-                        !clash(s, shape)
-                            && *pairs[s.min(shape)][s.max(shape)]
-                                .get_or_insert_with(|| safe(board, &[s, shape]))
-                    };
-                    if !plan.shapes[..n].iter().all(fits_with) {
-                        continue;
-                    }
-                    let best = placements(shape)
-                        .iter()
-                        .filter(|&&p| p & plan.board == 0)
-                        .map(|&p| {
-                            let full = plan.board | p;
-                            let (rows, cols) = full_lines(full);
-                            let after = clear_full(full);
-                            let gain = reward(rows.count_ones() + cols.count_ones());
-                            (gain + tidiness(after), gain, after)
-                        })
-                        .max_by_key(|b| b.0);
-                    let Some((_, gain, after)) = best else { continue };
-                    let mut shapes = plan.shapes;
-                    shapes[n] = shape;
-                    let earned = plan.earned + gain + appeal[shape];
-                    let rank = earned + tidiness(after);
-                    next.push(Plan { shapes, board: after, earned, rank });
+        let mut pair = [[false; S]; S];
+        for a in 0..S {
+            for b in a + 1..S {
+                pair[a][b] = (alike || FAMILY[a] != FAMILY[b]) && safe(board, &[a, b]);
+            }
+        }
+        let mut trays = Vec::new();
+        for a in 0..S {
+            for b in (a + 1..S).filter(|&b| pair[a][b]) {
+                for c in (b + 1..S).filter(|&c| pair[a][c] && pair[b][c]) {
+                    // One visible clear is enough; the rest is for the playouts.
+                    let worth = appeal[a] + appeal[b] + appeal[c] + show[a].max(show[b]).max(show[c]);
+                    trays.push((worth, [a, b, c]));
                 }
             }
-            // Look further ahead for the best few only.
-            next.sort_unstable_by_key(|p| -p.rank);
-            if n < 2 {
-                next.truncate(width * 3);
-            }
-            for p in &mut next {
-                p.rank += promise(p.board) * 3 / 5;
-            }
-            next.sort_unstable_by_key(|p| -p.rank);
-            if n < 2 {
-                next.truncate(width);
-            }
-            beam = next;
         }
-        let mut rejected: Vec<[usize; 3]> = Vec::new();
-        for plan in beam {
-            let mut set = plan.shapes;
-            set.sort_unstable();
-            if rejected.contains(&set) {
-                continue;
+        trays.sort_unstable_by_key(|t| -t.0);
+        for chunk in trays.chunks_mut(PLAYED) {
+            for t in chunk.iter_mut() {
+                let runs = (0..RUNS).map(|_| quick_play(board, &t.1, &mut self.rng));
+                t.0 += runs.sum::<i32>() / RUNS;
             }
-            if safe(board, &set) {
-                return Some(set);
+            chunk.sort_unstable_by_key(|t| -t.0);
+            if let Some(t) = chunk.iter().find(|t| safe(board, &t.1)) {
+                return Some(t.1);
             }
-            rejected.push(set);
         }
         None
     }
@@ -625,6 +620,19 @@ mod tests {
     }
 
     #[test]
+    fn a_piece_snaps_to_the_nearest_free_place_within_reach() {
+        let mut g = Game::new(1);
+        g.board = [[0; N]; N];
+        let p = Piece { shape: 0, color: 1 };
+        assert_eq!(g.snap(p, 3.4, 2.1), Some((3, 2)));
+        assert_eq!(g.snap(p, -0.6, 0.0), Some((0, 0)));
+        assert_eq!(g.snap(p, -1.0, 0.0), None);
+        g.board[2][3] = 1;
+        assert_eq!(g.snap(p, 3.4, 2.1), Some((4, 2)));
+        assert_eq!(g.snap(p, 3.0, 2.0), None);
+    }
+
+    #[test]
     fn every_fresh_deal_is_safe() {
         let mut g = Game::new(7);
         let mut rng = Rng(99);
@@ -714,6 +722,11 @@ mod tests {
         println!("random taps: {repeated} of {trays} trays repeat a shape, {} cells", filled / 40_000);
     }
 
+    /// How far off the `Quick` player's judgement is. Set so that with version
+    /// 0.7.1 it matched a recorded real game: a third of moves clear lines,
+    /// 30 cells on the board, 3.7 cells a piece.
+    const HASTE: u32 = 55;
+
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Player {
         /// Thinks the whole tray through.
@@ -721,6 +734,8 @@ mod tests {
         /// Takes the biggest clear of the moment, else stays tidy.
         Greedy,
         Random,
+        /// Plays quickly like a real person: sees most clears, misses some.
+        Quick,
     }
 
     #[derive(Debug, Default)]
@@ -732,6 +747,27 @@ mod tests {
         cells: u32,
         repeats: u32,
         slowest_ms: u128,
+    }
+
+    /// Worth of finishing this many lines with one piece. Several at once count
+    /// for far more than the same lines one by one; a lone line earns nothing extra.
+    fn reward(lines: u32) -> i32 {
+        [0, 0, 30, 140, 200, 240][lines.min(5) as usize]
+    }
+
+    /// The best clear a single large piece could make here next.
+    fn promise(m: Mask) -> i32 {
+        const LARGE: [usize; 7] = [11, 12, 14, 15, 16, 25, 26];
+        LARGE
+            .iter()
+            .flat_map(|&s| placements(s))
+            .filter(|&&p| p & m == 0)
+            .map(|&p| {
+                let (rows, cols) = full_lines(m | p);
+                reward(rows.count_ones() + cols.count_ones())
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Best first move for the remaining tray, looking at every order.
@@ -783,10 +819,16 @@ mod tests {
                             for &p in placements(shape).iter().filter(|&&p| p & m == 0) {
                                 let (r, c) = full_lines(m | p);
                                 let lines = (r.count_ones() + c.count_ones()) as i32;
-                                options.push((lines * 1000 + tidiness(clear_full(m | p)), slot, p));
+                                let tidy = tidiness(clear_full(m | p));
+                                options.push(if player == Player::Quick {
+                                    let slip = rng.below(HASTE) as i32 + rng.below(HASTE) as i32;
+                                    (tidy + slip, slot, p)
+                                } else {
+                                    (lines * 1000 + tidy, slot, p)
+                                });
                             }
                         }
-                        let o = if player == Player::Greedy {
+                        let o = if player != Player::Random {
                             *options.iter().max().unwrap()
                         } else {
                             options[rng.below(options.len() as u32) as usize]
@@ -828,7 +870,8 @@ mod tests {
         let massive: u32 = st.lines[3..].iter().sum();
         assert!(massive * 100 >= st.moves * 12);
         assert!(st.filled / st.moves <= 14);
-        assert_eq!(st.repeats, 0);
+        // Two alike are dealt only when a massive clear is safe no other way.
+        assert!(st.repeats * 100 <= st.moves);
     }
 
     #[test]
@@ -909,5 +952,63 @@ mod tests {
         }
         println!("careless: 3+ lines possible {exist} times, offered {offered}; {} cells, slowest {slowest} ms", filled / moves);
         assert!(offered * 100 >= exist * 85);
+    }
+
+    #[test]
+    fn a_quick_player_sees_many_big_clears() {
+        let st = rhythm(Player::Quick, 20, 600);
+        report(Player::Quick, &st);
+        assert!(st.cells * 10 >= st.moves * 37);
+        assert!(st.lines[2..].iter().sum::<u32>() * 100 >= st.moves * 9);
+        assert!(st.repeats * 100 <= st.moves);
+    }
+
+    /// Boards at every deal of a recorded real game.
+    const RECORDED: &[Mask] = &[
+        0x00faf81800000000, 0xe0faf818008081e3, 0xe3faf8d8c0809d00, 0xe3faf8f8f0fefd00, 0x071e1c18101e1f1e,
+        0x2f0e0c08002e2fef, 0x23026020e2e2e3e3, 0xe3727820e2f2f300, 0xe3727c24fefe0000, 0xfb525d05dfdfc0c0,
+        0xbb323da500bfaf8f, 0x007271a110b3a383, 0xfc7e7da71cb3a383, 0xfd7f7fa71cbfa783, 0xfd7f7fa77c000e9f,
+        0xe0407fa77c000e9f, 0xe1417da57c050c9d, 0xef757da578010899, 0xef777fa578d9b899, 0xef777fbdf8d9f8f9,
+        0xef777fbdfedbfae0, 0x7f575f1d5e5b5a40, 0x7b5b531142434240, 0x7b5b53157e6b6a78, 0xfbfb53f53e2b2a38,
+        0x010353f73e2b2a38, 0x7177570736232230, 0x717fdf003623e2f0, 0x111f001f96838290, 0x0702001f96838290,
+        0x0787870197838290, 0x7fef003997838290, 0x7fef6ff99f9f8290, 0x1f8f0f9900008290, 0x7fef6ff967028290,
+        0x7fef6fd95f5a9a90, 0x7eee6ed85e5e9e92, 0x3cac6c001c1cbcb0, 0x23a363030000a0a0, 0x3ebe7e020000a2a0,
+        0x36b676020307a6a4, 0x7afa7a0a0b03a2a0, 0x6aea6a8aebe3a2a0, 0x7cfc7c98e9e1a1a1, 0x7efefc98f9f9a1a1,
+        0x7efe049d0000a1a1, 0x7f00059d0602a3a3, 0x7f6f45ddc662a3a3, 0xfd6d4500f460a1a1, 0x007f5776f460a1a1,
+        0xfec0d776f460a1a1, 0xdede005edc408181, 0xfefe3e5ede428f81, 0x000000dfdf428f8f, 0xf8f82e000062af8f,
+        0x00002e010766af8f, 0x00052c0d057cbd9d, 0xf29f2e0d057cbd9d, 0xf29f2e0d077ffdfd, 0xf29f2e1d3f7f0000,
+        0xfe006edd007f0000, 0xfefe6efd307f0000, 0xfcfc6c0031790101, 0xc0806c0030780000, 0xfef47c1c30780000,
+        0xfefc7c1c377f0702, 0x00007f00377f0702, 0xfe807f1c3f7f0702, 0xfcc1609cbd7d0500, 0x3cd77c9cbd7d0500,
+        0x3cf77c9cbd7d7d68, 0x3cf77cdf00fdfde8, 0x7cf77c00020000c8, 0x7c777c3032303048, 0x00f700b332303048,
+        0x00f700bf3f3f3748, 0x030100bf3f7f7748, 0xe3f180bf3f7f7f48, 0x7f71000000000048, 0x1cf9787800000048,
+        0x1c03000080808048, 0xdcdbc0f0e0808048, 0xfc00cff1e7808048, 0x1f0dcff1e7808048, 0x3000dff1e7808048,
+        0xfc98dff9ef888048, 0xc7dbdff9ef888048, 0xbf9b9fb9af88a008,
+    ];
+
+    #[test]
+    fn recorded_boards_get_large_pieces_and_their_best_clear() {
+        let (mut missed, mut cells, mut big, mut slowest) = (0, 0, 0, 0);
+        for (i, &m) in RECORDED.iter().enumerate() {
+            let mut g = Game::new(i as u64 + 1);
+            for y in 0..N {
+                for x in 0..N {
+                    g.board[y][x] = (m >> (y * N + x) & 1) as u8;
+                }
+            }
+            let start = std::time::Instant::now();
+            g.deal();
+            slowest = slowest.max(start.elapsed().as_micros());
+            let offered = g.tray.iter().flatten().map(|p| most_lines(m, p.shape)).max().unwrap();
+            let best = (0..SHAPES.len()).map(|s| most_lines(m, s)).max().unwrap();
+            missed += u32::from(offered < best);
+            big += u32::from(offered >= 2);
+            cells += g.tray.iter().flatten().map(|p| p.cells().len()).sum::<usize>();
+        }
+        println!(
+            "recorded: {missed} of {} deals miss the best clear, {big} offer 2+ lines at once, {:.1} cells a tray, slowest {slowest} us",
+            RECORDED.len(), cells as f32 / RECORDED.len() as f32,
+        );
+        assert!(missed <= 16 && big >= 33);
+        assert!(cells * 10 >= RECORDED.len() * 115);
     }
 }
