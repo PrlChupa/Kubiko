@@ -1,5 +1,7 @@
 //! Pure game rules: no rendering, no platform code.
 
+use std::sync::OnceLock;
+
 pub const N: usize = 8;
 pub const COLORS: u8 = 6;
 
@@ -54,6 +56,20 @@ impl Piece {
     }
 }
 
+/// Shapes that look alike share a family; a tray never repeats one.
+const FAMILY: [u8; SHAPES.len()] = [
+    0, // single
+    1, 1, 1, 1, // short lines
+    2, 2, 2, 2, // small corners
+    1, 1, 1, 1, // long lines
+    3, // square
+    4, 4, 4, // large blocks
+    5, 5, // T
+    6, 6, // L
+    7, 7, // S
+    8, 8, // large corners
+];
+
 /// Occupancy bitboard: bit `y * 8 + x`.
 pub type Mask = u64;
 
@@ -103,44 +119,39 @@ pub fn fits_anywhere(m: Mask, shape: usize) -> bool {
     (0..N).any(|y| (0..N).any(|x| shape_mask(shape, x, y).is_some_and(|s| s & m == 0)))
 }
 
-/// Can every one of these shapes be placed, in some order?
-/// The search is capped so dealing never stalls a frame; giving up counts as no.
-pub fn solvable(m: Mask, shapes: &[usize]) -> bool {
-    search(m, shapes, &mut 4_000)
+/// Every board mask each shape can occupy.
+fn placements(shape: usize) -> &'static [Mask] {
+    static ALL: OnceLock<Vec<Vec<Mask>>> = OnceLock::new();
+    &ALL.get_or_init(|| {
+        (0..SHAPES.len())
+            .map(|s| (0..N * N).filter_map(|i| shape_mask(s, i % N, i / N)).collect())
+            .collect()
+    })[shape]
 }
 
-fn search(m: Mask, shapes: &[usize], budget: &mut u32) -> bool {
-    if shapes.is_empty() {
+/// True if no choice of order and places can ever leave one of these shapes
+/// without room.
+pub fn safe(m: Mask, shapes: &[usize]) -> bool {
+    if !shapes.iter().all(|&s| placements(s).iter().any(|p| p & m == 0)) {
+        return false;
+    }
+    if shapes.len() < 2 {
         return true;
     }
-    for i in 0..shapes.len() {
+    (0..shapes.len()).all(|i| {
         if shapes[..i].contains(&shapes[i]) {
-            continue;
+            return true;
         }
-        let mut rest = [0usize; 3];
-        let mut len = 0;
-        for (j, &s) in shapes.iter().enumerate() {
-            if j != i {
-                rest[len] = s;
-                len += 1;
-            }
+        let mut rest = [0usize; 2];
+        let others = shapes.iter().enumerate().filter(|&(j, _)| j != i);
+        for (slot, (_, &s)) in rest.iter_mut().zip(others) {
+            *slot = s;
         }
-        for y in 0..N {
-            for x in 0..N {
-                let Some(s) = shape_mask(shapes[i], x, y).filter(|s| s & m == 0) else {
-                    continue;
-                };
-                if *budget == 0 {
-                    return false;
-                }
-                *budget -= 1;
-                if search(clear_full(m | s), &rest[..len], budget) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+        placements(shapes[i])
+            .iter()
+            .filter(|&&p| p & m == 0)
+            .all(|&p| safe(clear_full(m | p), &rest[..shapes.len() - 1]))
+    })
 }
 
 /// The most useful place for a shape: (lines cleared, how full it leaves the
@@ -195,8 +206,6 @@ pub struct Move {
     pub gained: u32,
     pub perfect: bool,
     pub dealt: bool,
-    /// Nothing fitted any more, so the remaining pieces were quietly swapped.
-    pub refreshed: bool,
 }
 
 #[derive(Clone)]
@@ -208,6 +217,8 @@ pub struct Game {
     /// Moves since the last cleared line; the combo survives two misses.
     pub misses: u32,
     pub rng: Rng,
+    /// Recently dealt shapes, so the next trays look different. Not saved.
+    recent: Vec<usize>,
 }
 
 impl Game {
@@ -219,8 +230,8 @@ impl Game {
             combo: 0,
             misses: 0,
             rng: Rng(seed | 1),
+            recent: Vec::new(),
         };
-        g.lay_opening();
         g.deal();
         g
     }
@@ -295,7 +306,6 @@ impl Game {
         if dealt {
             self.deal();
         }
-        let refreshed = self.refresh_if_stuck();
         Some(Move {
             placed,
             cleared,
@@ -304,7 +314,6 @@ impl Game {
             gained,
             perfect,
             dealt,
-            refreshed,
         })
     }
 
@@ -313,92 +322,103 @@ impl Game {
         self.tray.iter().flatten().any(|p| fits_anywhere(m, p.shape))
     }
 
-    /// The game never ends: if no piece in the tray fits, swap them for ones
-    /// that do. Every row always keeps a gap, so something always fits.
-    pub fn refresh_if_stuck(&mut self) -> bool {
-        if self.has_move() {
-            return false;
-        }
-        let slots: Vec<usize> = (0..3).filter(|&i| self.tray[i].is_some()).collect();
-        self.fill(&slots);
-        true
-    }
-
     pub fn deal(&mut self) {
-        self.fill(&[0, 1, 2]);
+        let board = self.mask();
+        let shapes = self.choose(board);
+        let mut colors: [u8; COLORS as usize] = [1, 2, 3, 4, 5, 6];
+        for (i, (slot, &shape)) in self.tray.iter_mut().zip(shapes.iter()).enumerate() {
+            // Three different colors.
+            let j = i + self.rng.below((colors.len() - i) as u32) as usize;
+            colors.swap(i, j);
+            *slot = Some(Piece { shape, color: colors[i] });
+        }
+        self.recent.extend(shapes);
+        let extra = self.recent.len().saturating_sub(6);
+        self.recent.drain(..extra);
     }
 
-    /// Choose pieces for these tray slots so that combos keep coming.
+    /// Three shapes that are *safe*: whatever order and places the player
+    /// picks, the rest still fit. So nothing ever has to be swapped or rescued.
     ///
-    /// Each piece is planned on the board left by the previous one: if any shape
-    /// can finish a line there, one of those is dealt, otherwise the one that
-    /// brings lines closest to full. So the tray always has a good order.
-    fn fill(&mut self, slots: &[usize]) {
-        let mut board = self.mask();
+    /// Among safe trays it prefers ones planned to clear lines, with shapes
+    /// from different families.
+    fn choose(&mut self, board: Mask) -> [usize; 3] {
+        const ATTEMPTS: u32 = 120;
+        for attempt in 0..ATTEMPTS {
+            // Early tries aim for combos; later ones settle for smaller pieces.
+            let shapes = self.plan(board, attempt * 100 / ATTEMPTS);
+            if let Some(shapes) = shapes.filter(|s| safe(board, s)) {
+                return shapes;
+            }
+        }
+        // A crowded board: the smallest safe shapes, repeating one only if forced.
+        let mut order: Vec<usize> = (0..SHAPES.len()).collect();
+        for i in (1..order.len()).rev() {
+            let j = self.rng.below(i as u32 + 1) as usize;
+            order.swap(i, j);
+        }
+        order.sort_by_key(|&s| SHAPES[s].0.len());
+        let mut tray = [0usize; 3]; // single cells are always safe
+        let mut chosen = 0;
+        for &shape in &order {
+            let mut trial = tray;
+            trial[chosen] = shape;
+            // All three together: the singles still to be replaced count too.
+            if shape != 0 && safe(board, &trial) {
+                tray = trial;
+                chosen += 1;
+                if chosen == 3 {
+                    break;
+                }
+            }
+        }
+        tray
+    }
+
+    /// Pick shapes one after another, each planned on the board the previous
+    /// one leaves behind: one that can finish a line there if possible,
+    /// otherwise one that brings lines closest to full.
+    fn plan(&mut self, mut board: Mask, caution: u32) -> Option<[usize; 3]> {
         let mut shapes = [0usize; 3];
-        for n in 0..slots.len() {
-            // Best (lines cleared, packing, board afterwards) for every shape.
+        for n in 0..3 {
             let plans: Vec<Option<(u32, u32, Mask)>> =
                 (0..SHAPES.len()).map(|shape| best_spot(board, shape)).collect();
             let can_clear = plans.iter().flatten().any(|p| p.0 > 0);
             let top = plans.iter().flatten().map(|p| p.1).max().unwrap_or(0);
-            // A crowded board needs small pieces; otherwise bigger is better,
-            // because clearing often takes many cells.
-            let crowded = board.count_ones() > 30;
+            let small = self.rng.below(100) < caution;
             let weights: Vec<u32> = plans
                 .iter()
                 .enumerate()
                 .map(|(shape, plan)| {
                     let Some((lines, packing, _)) = *plan else { return 0 };
+                    if shapes[..n].iter().any(|&s| FAMILY[s] == FAMILY[shape]) {
+                        return 0;
+                    }
                     let size = SHAPES[shape].0.len() as u32;
-                    let fit = if crowded {
-                        (10 - size).pow(3) / 8
-                    } else {
-                        size.pow(3)
-                    };
+                    let fit = if small { (10 - size).pow(2) } else { size.min(6).pow(2) };
                     let weight = if can_clear {
-                        lines * lines * fit * 10
-                    } else if packing * 10 >= top * 9 {
-                        fit
+                        lines * lines * fit * 40
+                    } else if packing * 10 >= top * 7 {
+                        fit * 4
                     } else {
                         0
                     };
-                    // Keep the tray varied.
-                    if shapes[..n].contains(&shape) {
-                        weight.div_ceil(6)
-                    } else {
-                        weight
-                    }
+                    let seen = self.recent.iter().filter(|&&s| s == shape).count() as u32;
+                    weight.div_ceil(1 + 4 * seen)
                 })
                 .collect();
-            shapes[n] = self.pick(&weights);
-            if let Some((_, _, after)) = plans[shapes[n]] {
-                board = after;
+            if weights.iter().all(|&w| w == 0) {
+                return None;
             }
+            shapes[n] = self.pick(&weights);
+            board = plans[shapes[n]]?.2;
         }
         // Shuffle so the order to play is the player's to find.
-        for i in (1..slots.len()).rev() {
+        for i in (1..3).rev() {
             let j = self.rng.below(i as u32 + 1) as usize;
             shapes.swap(i, j);
         }
-        for (&slot, &shape) in slots.iter().zip(shapes.iter()) {
-            let color = self.rng.below(COLORS as u32) as u8 + 1;
-            self.tray[slot] = Some(Piece { shape, color });
-        }
-    }
-
-    /// Nearly full rows with shared gaps, so the first moves already make combos.
-    fn lay_opening(&mut self) {
-        let width = 2 + self.rng.below(2) as usize;
-        let gap = self.rng.below((N - width + 1) as u32) as usize;
-        let other = (gap + 3) % (N - width + 1);
-        for (y, start) in [(4, other), (5, gap), (6, gap), (7, other)] {
-            for x in 0..N {
-                if x < start || x >= start + width {
-                    self.board[y][x] = self.rng.below(COLORS as u32) as u8 + 1;
-                }
-            }
-        }
+        Some(shapes)
     }
 
     fn pick(&mut self, weights: &[u32]) -> usize {
@@ -469,8 +489,14 @@ impl Game {
             combo: f[3].parse().ok()?,
             misses: f[4].parse().ok()?,
             rng: Rng(f[f.len() - 1].parse().ok()?),
+            recent: Vec::new(),
         };
-        game.refresh_if_stuck();
+        // A tray saved by an older version may not be safe: deal it afresh,
+        // once, while loading.
+        let shapes: Vec<usize> = game.tray.iter().flatten().map(|p| p.shape).collect();
+        if !safe(game.mask(), &shapes) {
+            game.deal();
+        }
         Some(game)
     }
 }
@@ -503,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn every_fresh_deal_is_placeable() {
+    fn every_fresh_deal_is_safe() {
         let mut g = Game::new(7);
         let mut rng = Rng(99);
         for _ in 0..300 {
@@ -521,7 +547,20 @@ mod tests {
             }
             g.deal();
             let shapes: Vec<usize> = g.tray.iter().flatten().map(|p| p.shape).collect();
-            assert!(solvable(g.mask(), &shapes));
+            assert!(safe(g.mask(), &shapes));
+        }
+    }
+
+    #[test]
+    fn a_new_game_starts_empty_with_three_different_pieces() {
+        for seed in 1..200 {
+            let g = Game::new(seed);
+            assert_eq!(g.mask(), 0);
+            let t: Vec<Piece> = g.tray.iter().flatten().copied().collect();
+            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                assert_ne!(FAMILY[t[a].shape], FAMILY[t[b].shape]);
+                assert_ne!(t[a].color, t[b].color);
+            }
         }
     }
 
@@ -542,54 +581,41 @@ mod tests {
     }
 
     #[test]
-    fn a_stuck_tray_is_swapped_for_one_that_fits() {
-        let mut g = Game::new(5);
-        // Only scattered single holes are left: the big square cannot fit.
-        for y in 0..N {
-            for x in 0..N {
-                g.board[y][x] = u8::from(x != y);
-            }
-        }
-        g.tray = [Some(Piece { shape: 16, color: 1 }), None, None];
-        assert!(g.refresh_if_stuck());
+    fn an_unsafe_tray_from_an_old_save_is_dealt_again() {
+        // Only scattered single holes: the big square cannot fit.
+        let board: String = (0..N * N).map(|i| if i % N == i / N { '0' } else { '1' }).collect();
+        let g = Game::deserialize(&format!("{board};16:1,-,-;0;0;0;5")).unwrap();
         assert!(g.has_move());
-        assert!(g.tray[1].is_none() && g.tray[2].is_none());
-    }
-
-    /// Plays at random. Returns how often the tray had to be swapped and the
-    /// average number of filled cells.
-    fn play_randomly(seed: u64, moves: u32) -> (u32, u32) {
-        let mut g = Game::new(seed);
-        let mut rng = Rng(seed ^ 0xABCD);
-        let (mut swaps, mut filled) = (0, 0);
-        for _ in 0..moves {
-            let mut options = Vec::new();
-            for slot in 0..3 {
-                let Some(p) = g.tray[slot] else { continue };
-                for i in 0..N * N {
-                    if g.can_place(p, i % N, i / N) {
-                        options.push((slot, i % N, i / N));
-                    }
-                }
-            }
-            assert!(!options.is_empty(), "the game must never get stuck");
-            let c = options[rng.below(options.len() as u32) as usize];
-            swaps += u32::from(g.place(c.0, c.1, c.2).unwrap().refreshed);
-            filled += g.mask().count_ones();
-        }
-        (swaps, filled / moves)
     }
 
     #[test]
-    fn even_random_taps_can_go_on_forever() {
-        let (mut swaps, mut filled) = (0, 0);
-        for seed in 1..=20 {
-            let (s, f) = play_randomly(seed, 1000);
-            swaps += s;
-            filled += f;
+    fn however_it_is_played_no_piece_is_ever_left_without_room() {
+        let (mut trays, mut repeated, mut filled) = (0u32, 0u32, 0u32);
+        for seed in 1..=40u64 {
+            let mut g = Game::new(seed);
+            let mut rng = Rng(seed ^ 0xABCD);
+            for _ in 0..1000 {
+                let mut options = Vec::new();
+                for slot in 0..3 {
+                    let Some(p) = g.tray[slot] else { continue };
+                    let before = options.len();
+                    for i in 0..N * N {
+                        if g.can_place(p, i % N, i / N) {
+                            options.push((slot, i % N, i / N));
+                        }
+                    }
+                    assert!(options.len() > before, "a piece has no room left");
+                }
+                let c = options[rng.below(options.len() as u32) as usize];
+                if g.place(c.0, c.1, c.2).unwrap().dealt {
+                    let t: Vec<usize> = g.tray.iter().flatten().map(|p| p.shape).collect();
+                    trays += 1;
+                    repeated += u32::from(t[0] == t[1] || t[0] == t[2] || t[1] == t[2]);
+                }
+                filled += g.mask().count_ones();
+            }
         }
-        println!("per 1000 moves: {} swaps, {} cells filled on average", swaps / 20, filled / 20);
-        assert!(swaps / 20 < 150);
+        println!("random taps: {repeated} of {trays} trays repeat a shape, {} cells", filled / 40_000);
     }
 
     /// Share of moves that clear a line, board fill and best combo.
@@ -635,7 +661,7 @@ mod tests {
     fn combos_come_often() {
         let (clears, filled, combo) = rhythm(true);
         println!("sensible: {clears}% of moves clear, {filled} cells, best combo {combo}");
-        assert!(clears >= 55);
+        assert!(clears >= 35);
         let (clears, filled, combo) = rhythm(false);
         println!("random: {clears}% of moves clear, {filled} cells, best combo {combo}");
     }

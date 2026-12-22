@@ -553,8 +553,7 @@ impl App {
                 });
             }
         }
-        // New or swapped pieces slide into the tray.
-        if mv.dealt || mv.refreshed {
+        if mv.dealt {
             self.deal_age = 0.0;
         }
         self.best = self.best.max(self.game.score);
