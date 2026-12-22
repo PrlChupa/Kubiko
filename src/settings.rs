@@ -1,0 +1,86 @@
+//! Player preferences and record, stored as `key=value` lines.
+
+use crate::draw::THEMES;
+use crate::game::Game;
+use crate::i18n::{self, LANGS};
+
+pub struct Settings {
+    pub lang: usize,
+    pub theme: usize,
+    pub music: f32,
+    pub sounds: f32,
+    pub vibration: bool,
+}
+
+pub struct Save {
+    pub settings: Settings,
+    pub best: u32,
+    pub game: Option<Game>,
+}
+
+/// Anything missing or broken falls back to its default.
+/// The language follows the system until the player changes it.
+pub fn parse(text: &str, locale: &str) -> Save {
+    let mut save = Save {
+        settings: Settings {
+            lang: i18n::from_locale(locale),
+            theme: 0,
+            music: 0.4,
+            sounds: 0.6,
+            vibration: true,
+        },
+        best: 0,
+        game: None,
+    };
+    let s = &mut save.settings;
+    let volume = |v: &str, old: f32| v.parse::<f32>().map_or(old, |v| v.clamp(0.0, 1.0));
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        match k {
+            "lang" => s.lang = LANGS.iter().position(|l| l.code == v).unwrap_or(s.lang),
+            "theme" => s.theme = v.parse().ok().filter(|&i| i < THEMES.len()).unwrap_or(0),
+            "music" => s.music = volume(v, s.music),
+            "sounds" => s.sounds = volume(v, s.sounds),
+            "vibration" => s.vibration = v != "0",
+            "best" => save.best = v.parse().unwrap_or(0),
+            "game" => save.game = Game::deserialize(v),
+            _ => {}
+        }
+    }
+    save
+}
+
+pub fn serialize(s: &Settings, best: u32, game: Option<&Game>) -> String {
+    let mut out = format!(
+        "lang={}\ntheme={}\nmusic={}\nsounds={}\nvibration={}\nbest={best}\n",
+        LANGS[s.lang].code, s.theme, s.music, s.sounds, s.vibration as u8,
+    );
+    if let Some(game) = game {
+        out += &format!("game={}\n", game.serialize());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_survives_a_restart() {
+        let s = Settings { lang: 4, theme: 3, music: 0.0, sounds: 0.25, vibration: false };
+        let back = parse(&serialize(&s, 77, None), "ru-RU");
+        assert_eq!(back.settings.lang, 4);
+        assert_eq!(back.settings.theme, 3);
+        assert_eq!(back.settings.music, 0.0);
+        assert_eq!(back.settings.sounds, 0.25);
+        assert!(!back.settings.vibration);
+        assert_eq!(back.best, 77);
+    }
+
+    #[test]
+    fn first_start_follows_the_system_language() {
+        assert_eq!(LANGS[parse("", "ru_RU").settings.lang].code, "ru");
+        assert_eq!(LANGS[parse("", "de-DE").settings.lang].code, "de");
+        assert_eq!(LANGS[parse("", "ja-JP").settings.lang].code, "ru");
+    }
+}

@@ -4,6 +4,7 @@ mod draw;
 pub mod game;
 mod i18n;
 mod platform;
+mod settings;
 
 use macroquad::prelude::*;
 
@@ -14,6 +15,11 @@ pub fn config() -> Conf {
         window_height: 810,
         high_dpi: true,
         sample_count: 4,
+        icon: Some(macroquad::miniquad::conf::Icon {
+            small: *include_bytes!("../assets/icon/16.rgba"),
+            medium: *include_bytes!("../assets/icon/32.rgba"),
+            big: *include_bytes!("../assets/icon/64.rgba"),
+        }),
         ..Default::default()
     }
 }

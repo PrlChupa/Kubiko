@@ -24,9 +24,11 @@
 
 ## Возможности
 
-- 14 языков: English, Русский, Українська, Қазақша, O‘zbekcha, Español, Português,
+- 14 языков (по умолчанию язык системы, меняется в настройках): English, Русский, Українська, Қазақша, O‘zbekcha, Español, Português,
   Français, Deutsch, Italiano, Polski, Türkçe, Nederlands, Indonesia
 - анимации, частицы, комбо
+- 6 цветовых тем, включая светлую
+- спокойная фоновая музыка и мягкие звуки
 - громкость музыки и звуков, вибрация (вкл/выкл)
 - партия и рекорд сохраняются
 - все звуки и графика создаются кодом; без рекламы, покупок и доступа в интернет
@@ -63,3 +65,7 @@ cargo test --release
 
 Код — MIT. Шрифт Roboto (`assets/`) — Apache 2.0.
 Файлы в `android/java` основаны на [miniquad](https://github.com/not-fl3/miniquad) (MIT / Apache 2.0).
+
+## Иконка
+
+Все иконки создаются скриптом `python tools/make_icon.py`.

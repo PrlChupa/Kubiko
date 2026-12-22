@@ -5,23 +5,116 @@ use macroquad::prelude::*;
 pub const W: f32 = 400.0;
 pub const MIN_H: f32 = 720.0;
 
-pub const BG_TOP: Color = Color::new(0.090, 0.075, 0.180, 1.0);
-pub const BG_BOTTOM: Color = Color::new(0.145, 0.085, 0.235, 1.0);
-pub const PANEL: Color = Color::new(0.190, 0.160, 0.330, 1.0);
-pub const WELL: Color = Color::new(0.055, 0.045, 0.125, 1.0);
-pub const CELL: Color = Color::new(0.110, 0.095, 0.215, 1.0);
-pub const ACCENT: Color = Color::new(0.200, 0.830, 0.700, 1.0);
-pub const GOLD: Color = Color::new(1.000, 0.800, 0.330, 1.0);
-pub const MUTED: Color = Color::new(0.660, 0.630, 0.830, 1.0);
+pub const fn hex(v: u32) -> Color {
+    Color::new(
+        ((v >> 16) & 0xFF) as f32 / 255.0,
+        ((v >> 8) & 0xFF) as f32 / 255.0,
+        (v & 0xFF) as f32 / 255.0,
+        1.0,
+    )
+}
 
-/// Block colors, indexed by `color - 1`.
-pub const BLOCKS: [Color; 6] = [
-    Color::new(1.000, 0.420, 0.510, 1.0), // coral
-    Color::new(1.000, 0.690, 0.270, 1.0), // amber
-    Color::new(0.360, 0.860, 0.520, 1.0), // mint
-    Color::new(0.310, 0.760, 0.980, 1.0), // sky
-    Color::new(0.550, 0.520, 1.000, 1.0), // iris
-    Color::new(0.930, 0.480, 0.900, 1.0), // orchid
+pub struct Theme {
+    pub bg_top: Color,
+    pub bg_bottom: Color,
+    pub panel: Color,
+    pub well: Color,
+    pub cell: Color,
+    pub accent: Color,
+    /// Text on accent and gold buttons.
+    pub on_accent: Color,
+    pub gold: Color,
+    pub muted: Color,
+    pub text: Color,
+    /// Block colors, indexed by `color - 1`.
+    pub blocks: [Color; 6],
+}
+
+pub static THEMES: [Theme; 6] = [
+    // Night
+    Theme {
+        bg_top: hex(0x171330),
+        bg_bottom: hex(0x25163C),
+        panel: hex(0x30294F),
+        well: hex(0x0E0C20),
+        cell: hex(0x1C1837),
+        accent: hex(0x33D4B3),
+        on_accent: hex(0x0E0C20),
+        gold: hex(0xFFCC54),
+        muted: hex(0xA8A1D4),
+        text: hex(0xFFFFFF),
+        blocks: [hex(0xFF6B82), hex(0xFFB045), hex(0x5CDB85), hex(0x4FC2FA), hex(0x8C85FF), hex(0xED7AE6)],
+    },
+    // Ocean
+    Theme {
+        bg_top: hex(0x0B2233),
+        bg_bottom: hex(0x0F3448),
+        panel: hex(0x17425A),
+        well: hex(0x07182A),
+        cell: hex(0x102C40),
+        accent: hex(0x5BD1E8),
+        on_accent: hex(0x07182A),
+        gold: hex(0xFFD27A),
+        muted: hex(0x93B8CC),
+        text: hex(0xFFFFFF),
+        blocks: [hex(0xF4978E), hex(0xF8C471), hex(0x7FD8BE), hex(0x6EC6FF), hex(0x9AA8F0), hex(0xC9A0DC)],
+    },
+    // Forest
+    Theme {
+        bg_top: hex(0x132218),
+        bg_bottom: hex(0x1E3224),
+        panel: hex(0x2A4232),
+        well: hex(0x0C170F),
+        cell: hex(0x192B1F),
+        accent: hex(0xA8D672),
+        on_accent: hex(0x0C170F),
+        gold: hex(0xF2C76E),
+        muted: hex(0xA3BCA8),
+        text: hex(0xFFFFFF),
+        blocks: [hex(0xE5857B), hex(0xE9B35F), hex(0x8FC866), hex(0x66BFB0), hex(0x8FA6D8), hex(0xC793BE)],
+    },
+    // Sunset
+    Theme {
+        bg_top: hex(0x2E1A2B),
+        bg_bottom: hex(0x4A2433),
+        panel: hex(0x5A2F42),
+        well: hex(0x1F101D),
+        cell: hex(0x3A2133),
+        accent: hex(0xFF9E6D),
+        on_accent: hex(0x2B1220),
+        gold: hex(0xFFD166),
+        muted: hex(0xD5ADBE),
+        text: hex(0xFFFFFF),
+        blocks: [hex(0xFF7A85), hex(0xFFA85C), hex(0xE9D16C), hex(0x73CFC0), hex(0x9C9CF0), hex(0xE58AC9)],
+    },
+    // Graphite
+    Theme {
+        bg_top: hex(0x141416),
+        bg_bottom: hex(0x1E1E22),
+        panel: hex(0x2C2C32),
+        well: hex(0x0B0B0D),
+        cell: hex(0x1A1A1E),
+        accent: hex(0xE8E8EC),
+        on_accent: hex(0x141416),
+        gold: hex(0xD9C58B),
+        muted: hex(0x9A9AA4),
+        text: hex(0xFFFFFF),
+        blocks: [hex(0xD97B7B), hex(0xD9A86C), hex(0x8DBF8B), hex(0x7AAFD1), hex(0x9D96CF), hex(0xC98BB8)],
+    },
+    // Light
+    Theme {
+        bg_top: hex(0xF6F3EE),
+        bg_bottom: hex(0xECE7DF),
+        panel: hex(0xFFFFFF),
+        well: hex(0xDDD6CA),
+        cell: hex(0xEDE8E0),
+        accent: hex(0x2F9E8F),
+        on_accent: hex(0xFFFFFF),
+        gold: hex(0xB7791F),
+        muted: hex(0x6F6A7D),
+        text: hex(0x2B2838),
+        blocks: [hex(0xEF6F7A), hex(0xF2A03D), hex(0x4DBD74), hex(0x3FA7E0), hex(0x7C74E8), hex(0xD96BD0)],
+    },
 ];
 
 pub fn alpha(c: Color, a: f32) -> Color {
@@ -51,6 +144,7 @@ impl View {
 
 pub struct Painter {
     pub view: View,
+    pub theme: &'static Theme,
     font: Font,
     tile: Texture2D,
 }
@@ -96,7 +190,7 @@ impl Painter {
         let mut font = load_ttf_font_from_bytes(include_bytes!("../assets/roboto-bold.ttf"))
             .expect("bundled font is valid");
         font.set_filter(FilterMode::Linear);
-        Painter { view: View::current(), font, tile: tile_texture() }
+        Painter { view: View::current(), theme: &THEMES[0], font, tile: tile_texture() }
     }
 
     fn px(&self, x: f32, y: f32) -> Vec2 {
@@ -104,15 +198,16 @@ impl Painter {
     }
 
     pub fn background(&self) {
-        clear_background(BG_TOP);
+        let (top, bottom) = (self.theme.bg_top, self.theme.bg_bottom);
+        clear_background(top);
         let (sw, sh) = (screen_width(), screen_height());
         const BANDS: usize = 24;
         for i in 0..BANDS {
             let t = i as f32 / (BANDS - 1) as f32;
             let c = Color::new(
-                BG_TOP.r + (BG_BOTTOM.r - BG_TOP.r) * t,
-                BG_TOP.g + (BG_BOTTOM.g - BG_TOP.g) * t,
-                BG_TOP.b + (BG_BOTTOM.b - BG_TOP.b) * t,
+                top.r + (bottom.r - top.r) * t,
+                top.g + (bottom.g - top.g) * t,
+                top.b + (bottom.b - top.b) * t,
                 1.0,
             );
             draw_rectangle(0.0, sh * i as f32 / BANDS as f32, sw, sh / BANDS as f32 + 1.0, c);

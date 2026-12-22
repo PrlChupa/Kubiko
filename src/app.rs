@@ -1,17 +1,17 @@
 //! Screens, input and animations.
 
 use crate::audio::Audio;
-use crate::draw::{alpha, Painter, View, ACCENT, BLOCKS, CELL, GOLD, MIN_H, MUTED, PANEL, W, WELL};
+use crate::draw::{alpha, Painter, View, MIN_H, THEMES, W};
 use crate::game::{Game, Move, Piece, Rng, N};
-use crate::i18n::{self, Text, LANGS};
+use crate::i18n::{Text, LANGS};
 use crate::platform;
+use crate::settings::{self, Settings};
 use macroquad::prelude::*;
 
 const NAME: &str = "KUBIKO";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
-    Language,
     Home,
     Play,
 }
@@ -20,6 +20,7 @@ enum Screen {
 enum Modal {
     None,
     Settings,
+    Language,
     Over,
 }
 
@@ -27,13 +28,6 @@ enum Modal {
 enum Slider {
     Music,
     Sounds,
-}
-
-struct Settings {
-    lang: usize,
-    music: f32,
-    sounds: f32,
-    vibration: bool,
 }
 
 struct Drag {
@@ -132,6 +126,9 @@ pub struct App {
     shown_score: f32,
     drag: Option<Drag>,
     slider: Option<Slider>,
+    /// Language list: scroll offset and, while a finger is down, where it started.
+    scroll: f32,
+    swipe: Option<(Vec2, f32, bool)>,
     returning: Option<Return>,
     pops: Vec<Pop>,
     bursts: Vec<Burst>,
@@ -146,39 +143,16 @@ pub struct App {
 impl App {
     pub async fn new() -> App {
         let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
-        let mut settings = Settings {
-            lang: i18n::from_locale(&platform::locale()),
-            music: 0.5,
-            sounds: 0.8,
-            vibration: true,
-        };
-        let (mut best, mut game, mut chosen) = (0, None, false);
-        for line in platform::load().lines() {
-            let Some((k, v)) = line.split_once('=') else { continue };
-            match k {
-                "lang" => {
-                    if let Some(i) = LANGS.iter().position(|l| l.code == v) {
-                        settings.lang = i;
-                        chosen = true;
-                    }
-                }
-                "music" => settings.music = v.parse().unwrap_or(0.5),
-                "sounds" => settings.sounds = v.parse().unwrap_or(0.8),
-                "vibration" => settings.vibration = v != "0",
-                "best" => best = v.parse().unwrap_or(0),
-                "game" => game = Game::deserialize(v),
-                _ => {}
-            }
-        }
-        let in_progress = game.is_some();
+        let save = settings::parse(&platform::load(), &platform::locale());
+        let in_progress = save.game.is_some();
         App {
             painter: Painter::new(),
-            audio: Audio::new(settings.music).await,
-            game: game.unwrap_or_else(|| Game::new(seed)),
-            settings,
+            audio: Audio::new(save.settings.music).await,
+            game: save.game.unwrap_or_else(|| Game::new(seed)),
+            settings: save.settings,
             in_progress,
-            best,
-            screen: if chosen { Screen::Home } else { Screen::Language },
+            best: save.best,
+            screen: Screen::Home,
             modal: Modal::None,
             age: 0.0,
             screen_age: 0.0,
@@ -187,6 +161,8 @@ impl App {
             shown_score: 0.0,
             drag: None,
             slider: None,
+            scroll: 0.0,
+            swipe: None,
             returning: None,
             pops: Vec::new(),
             bursts: Vec::new(),
@@ -208,19 +184,8 @@ impl App {
     }
 
     fn save(&self) {
-        let s = &self.settings;
-        let mut out = format!(
-            "music={}\nsounds={}\nvibration={}\nbest={}\n",
-            s.music, s.sounds, s.vibration as u8, self.best
-        );
-        // The language is stored only once the player has picked one.
-        if self.screen != Screen::Language {
-            out += &format!("lang={}\n", self.text().code);
-        }
-        if self.in_progress {
-            out += &format!("game={}\n", self.game.serialize());
-        }
-        platform::store(&out);
+        let game = self.in_progress.then_some(&self.game);
+        platform::store(&settings::serialize(&self.settings, self.best, game));
     }
 
     fn buzz(&self, ms: u32) {
@@ -272,9 +237,9 @@ impl App {
                 self.modal = Modal::None;
                 self.save();
             }
+            (_, Modal::Language) => self.open(Modal::Settings),
             (_, Modal::Over) => self.goto(Screen::Home),
             (Screen::Play, _) => self.goto(Screen::Home),
-            (Screen::Language, _) => self.goto(Screen::Home),
             (Screen::Home, _) => {
                 if cfg!(target_os = "android") {
                     platform::to_background();
@@ -291,6 +256,7 @@ impl App {
         // Long stalls (app in background) must not teleport animations.
         let dt = get_frame_time().min(0.05);
         self.painter.view = View::current();
+        self.painter.theme = &THEMES[self.settings.theme];
         self.age += dt;
         self.screen_age += dt;
         self.modal_age += dt;
@@ -315,7 +281,6 @@ impl App {
 
         self.painter.background();
         match self.screen {
-            Screen::Language => self.language_screen(&mut tap),
             Screen::Home => {
                 let mut t = if self.modal == Modal::None { tap.take() } else { None };
                 self.home_screen(&mut t);
@@ -333,6 +298,7 @@ impl App {
         match self.modal {
             Modal::None => {}
             Modal::Settings => self.settings_modal(tap, p),
+            Modal::Language => self.language_modal(p),
             Modal::Over => self.over_modal(tap),
         }
     }
@@ -353,7 +319,8 @@ impl App {
         let shade = Color::new(color.r * 0.65, color.g * 0.65, color.b * 0.65, 1.0);
         self.painter.rrect(Rect::new(s.x, s.y + 4.0, s.w, s.h), s.h * 0.4, shade);
         self.painter.rrect(s, s.h * 0.4, color);
-        let ink = if color == ACCENT || color == GOLD { WELL } else { WHITE };
+        let th = self.painter.theme;
+        let ink = if color == th.accent || color == th.gold { th.on_accent } else { th.text };
         self.painter.text(label, c.x, c.y, r.h * 0.4, ink, k, r.w - 20.0);
         if hit {
             *tap = None;
@@ -365,14 +332,14 @@ impl App {
 
     fn gear(&self, c: Vec2, tap: &mut Option<Vec2>) -> bool {
         let r = Rect::new(c.x - 24.0, c.y - 24.0, 48.0, 48.0);
-        self.painter.rrect(r, 16.0, PANEL);
+        self.painter.rrect(r, 16.0, self.painter.theme.panel);
         for i in 0..8 {
             let a = i as f32 * std::f32::consts::FRAC_PI_4;
             let d = vec2(a.cos(), a.sin());
-            self.painter.line(c + d * 7.0, c + d * 14.0, 5.5, WHITE);
+            self.painter.line(c + d * 7.0, c + d * 14.0, 5.5, self.painter.theme.text);
         }
-        self.painter.circle(c.x, c.y, 10.0, WHITE);
-        self.painter.circle(c.x, c.y, 4.5, PANEL);
+        self.painter.circle(c.x, c.y, 10.0, self.painter.theme.text);
+        self.painter.circle(c.x, c.y, 4.5, self.painter.theme.panel);
         tap.is_some_and(|p| r.contains(p)) && {
             *tap = None;
             self.audio.click(self.settings.sounds);
@@ -389,38 +356,12 @@ impl App {
             let bob = (self.age * 2.2 + i as f32 * 0.7).sin() * 3.0;
             let x = x0 + i as f32 * step;
             let y = y + bob - (1.0 - k) * 40.0;
-            self.painter.tile(x, y, 52.0 * k, BLOCKS[i % BLOCKS.len()], 0.0);
+            self.painter.tile(x, y, 52.0 * k, self.painter.theme.blocks[i % 6], 0.0);
             self.painter.text(&ch.to_string(), x, y - 2.0, 32.0, WHITE, k, 50.0);
         }
     }
 
     // ---------------------------------------------------------------- screens
-
-    fn language_screen(&mut self, tap: &mut Option<Vec2>) {
-        let h = self.painter.view.h;
-        self.logo(90.0);
-        self.painter.text(self.text().language, W / 2.0, 160.0, 22.0, MUTED, 1.0, 360.0);
-        let row_h = ((h - 200.0) / 7.0).min(66.0);
-        let mut picked = None;
-        for (i, l) in LANGS.iter().enumerate() {
-            let r = Rect::new(
-                24.0 + (i % 2) as f32 * 182.0,
-                190.0 + (i / 2) as f32 * row_h,
-                170.0,
-                row_h - 14.0,
-            );
-            let color = if i == self.settings.lang { ACCENT } else { PANEL };
-            if self.button(r, l.name, color, self.screen_age - i as f32 * 0.025, tap) {
-                picked = Some(i);
-            }
-        }
-        if let Some(i) = picked {
-            self.settings.lang = i;
-            // Leave the screen first so that `save` records the choice.
-            self.screen = Screen::Home;
-            self.goto(Screen::Home);
-        }
-    }
 
     fn home_screen(&mut self, tap: &mut Option<Vec2>) {
         let h = self.painter.view.h;
@@ -430,30 +371,30 @@ impl App {
             let fi = i as f32;
             let y = (fi * 137.0 + self.age * (14.0 + fi % 4.0 * 6.0)) % (h + 80.0) - 40.0;
             let x = (fi * 83.0 + 30.0) % W;
-            let c = alpha(BLOCKS[i % BLOCKS.len()], 0.12);
+            let c = alpha(self.painter.theme.blocks[i % 6], 0.12);
             self.painter.tile(x, y, 24.0 + fi % 3.0 * 12.0, c, self.age * 0.2 + fi);
         }
         self.logo(h * 0.24);
-        self.painter.text(t.tagline, W / 2.0, h * 0.24 + 62.0, 18.0, MUTED, 1.0, 360.0);
+        self.painter.text(t.tagline, W / 2.0, h * 0.24 + 62.0, 18.0, self.painter.theme.muted, 1.0, 360.0);
         if self.best > 0 {
             let line = format!("{}: {}", t.best, self.best);
-            self.painter.text(&line, W / 2.0, h * 0.43, 24.0, GOLD, 1.0, 340.0);
+            self.painter.text(&line, W / 2.0, h * 0.43, 24.0, self.painter.theme.gold, 1.0, 340.0);
         }
         let mut y = h * 0.52;
         let age = self.screen_age;
         if self.in_progress {
-            if self.button(Rect::new(80.0, y, 240.0, 64.0), t.resume, ACCENT, age - 0.15, tap) {
+            if self.button(Rect::new(80.0, y, 240.0, 64.0), t.resume, self.painter.theme.accent, age - 0.15, tap) {
                 self.start(false);
                 return;
             }
             y += 82.0;
         }
-        let (label, color) = if self.in_progress { (t.new_game, PANEL) } else { (t.play, ACCENT) };
+        let (label, color) = if self.in_progress { (t.new_game, self.painter.theme.panel) } else { (t.play, self.painter.theme.accent) };
         if self.button(Rect::new(80.0, y, 240.0, 64.0), label, color, age - 0.22, tap) {
             self.start(true);
             return;
         }
-        if self.button(Rect::new(80.0, y + 82.0, 240.0, 56.0), t.settings, PANEL, age - 0.29, tap) {
+        if self.button(Rect::new(80.0, y + 82.0, 240.0, 56.0), t.settings, self.painter.theme.panel, age - 0.29, tap) {
             self.open(Modal::Settings);
         }
     }
@@ -522,7 +463,7 @@ impl App {
             text: format!("+{}", mv.gained),
             pos: at,
             size: 24.0,
-            color: WHITE,
+            color: self.painter.theme.text,
             t: 0.0,
         });
         if mv.lines == 0 {
@@ -544,7 +485,7 @@ impl App {
                     text: format!("{} x{}", t.combo, mv.combo),
                     pos: mid,
                     size: 44.0,
-                    color: GOLD,
+                    color: self.painter.theme.gold,
                     t: 0.0,
                 });
             }
@@ -553,7 +494,7 @@ impl App {
                     text: t.perfect.into(),
                     pos: mid - vec2(0.0, 56.0),
                     size: 46.0,
-                    color: ACCENT,
+                    color: self.painter.theme.accent,
                     t: -0.15,
                 });
             }
@@ -562,7 +503,7 @@ impl App {
                     text: format!("+1 {}", t.rescue.trim_matches(['!', '¡', ' '])),
                     pos: mid + vec2(0.0, 56.0),
                     size: 24.0,
-                    color: ACCENT,
+                    color: self.painter.theme.accent,
                     t: -0.3,
                 });
             }
@@ -596,7 +537,7 @@ impl App {
                     text: self.text().rescue.into(),
                     pos: vec2(W / 2.0, l.board.y + l.board.h / 2.0),
                     size: 46.0,
-                    color: ACCENT,
+                    color: self.painter.theme.accent,
                     t: 0.0,
                 });
                 self.shake = 9.0;
@@ -641,7 +582,7 @@ impl App {
                 self.particles.push(Particle {
                     pos: l.cell_center(x, y),
                     vel: vec2(a.cos(), a.sin()) * speed - vec2(0.0, 90.0),
-                    color: BLOCKS[color as usize - 1],
+                    color: self.painter.theme.blocks[color as usize - 1],
                     life: 0.45 + self.fx.below(35) as f32 / 100.0,
                     size: 7.0 + self.fx.below(9) as f32,
                     spin: a,
@@ -698,21 +639,21 @@ impl App {
 
         // Header.
         let home = Rect::new(16.0, 20.0, 48.0, 48.0);
-        pa.rrect(home, 16.0, PANEL);
-        pa.triangle(vec2(28.0, 43.0), vec2(40.0, 32.0), vec2(52.0, 43.0), WHITE);
-        pa.rrect(Rect::new(32.0, 42.0, 16.0, 14.0), 2.0, WHITE);
+        pa.rrect(home, 16.0, self.painter.theme.panel);
+        pa.triangle(vec2(28.0, 43.0), vec2(40.0, 32.0), vec2(52.0, 43.0), self.painter.theme.text);
+        pa.rrect(Rect::new(32.0, 42.0, 16.0, 14.0), 2.0, self.painter.theme.text);
         // The tap on the gear is handled with the rest of the input.
         self.gear(vec2(W - 40.0, 44.0), &mut None);
-        pa.text(t.score, W / 2.0, 26.0, 15.0, MUTED, 1.0, 180.0);
+        pa.text(t.score, W / 2.0, 26.0, 15.0, self.painter.theme.muted, 1.0, 180.0);
         let pulse = 1.0 + ((self.game.score as f32 - self.shown_score) / 200.0).min(0.2);
-        pa.text(&format!("{:.0}", self.shown_score), W / 2.0, 62.0, 42.0, WHITE, pulse, 220.0);
-        pa.text(&format!("{}: {}", t.best, self.best), W / 2.0, 100.0, 16.0, GOLD, 1.0, 240.0);
+        pa.text(&format!("{:.0}", self.shown_score), W / 2.0, 62.0, 42.0, self.painter.theme.text, pulse, 220.0);
+        pa.text(&format!("{}: {}", t.best, self.best), W / 2.0, 100.0, 16.0, self.painter.theme.gold, 1.0, 240.0);
         // Rescues left.
         for i in 0..self.game.rescues {
             let x = 24.0 + i as f32 * 17.0;
-            pa.circle(x, 100.0, 6.0, ACCENT);
-            pa.line(vec2(x - 3.5, 100.0), vec2(x + 3.5, 100.0), 2.0, WELL);
-            pa.line(vec2(x, 96.5), vec2(x, 103.5), 2.0, WELL);
+            pa.circle(x, 100.0, 6.0, self.painter.theme.accent);
+            pa.line(vec2(x - 3.5, 100.0), vec2(x + 3.5, 100.0), 2.0, self.painter.theme.well);
+            pa.line(vec2(x, 96.5), vec2(x, 103.5), 2.0, self.painter.theme.well);
         }
 
         // Board.
@@ -721,8 +662,8 @@ impl App {
             l.board.y += (self.age * 57.0).cos() * self.shake;
         }
         let b = l.board;
-        pa.rrect(Rect::new(b.x - 10.0, b.y - 10.0, b.w + 20.0, b.h + 20.0), 18.0, PANEL);
-        pa.rrect(Rect::new(b.x - 4.0, b.y - 4.0, b.w + 8.0, b.h + 8.0), 12.0, WELL);
+        pa.rrect(Rect::new(b.x - 10.0, b.y - 10.0, b.w + 20.0, b.h + 20.0), 18.0, self.painter.theme.panel);
+        pa.rrect(Rect::new(b.x - 4.0, b.y - 4.0, b.w + 8.0, b.h + 8.0), 12.0, self.painter.theme.well);
 
         let dragged = self
             .drag
@@ -738,17 +679,17 @@ impl App {
             for x in 0..N {
                 let c = l.cell_center(x, y);
                 let s = l.cell - 4.0;
-                pa.rrect(Rect::new(c.x - s / 2.0, c.y - s / 2.0, s, s), 9.0, CELL);
+                pa.rrect(Rect::new(c.x - s / 2.0, c.y - s / 2.0, s, s), 9.0, self.painter.theme.cell);
                 let color = self.game.board[y][x];
                 if color == 0 {
                     continue;
                 }
-                let mut tint = BLOCKS[color as usize - 1];
+                let mut tint = self.painter.theme.blocks[color as usize - 1];
                 let mut size = l.cell * 0.96;
                 // Lines about to be completed light up in the dragged color.
                 if rows & (1 << y) != 0 || cols & (1 << x) != 0 {
                     if let Some((piece, _, _)) = target {
-                        tint = BLOCKS[piece.color as usize - 1];
+                        tint = self.painter.theme.blocks[piece.color as usize - 1];
                         size *= 1.0 + 0.04 * (self.age * 14.0).sin();
                     }
                 }
@@ -765,12 +706,12 @@ impl App {
         if let Some((piece, x, y)) = target {
             for &(dx, dy) in piece.cells() {
                 let c = l.cell_center(x + dx as usize, y + dy as usize);
-                pa.tile(c.x, c.y, l.cell * 0.96, alpha(BLOCKS[piece.color as usize - 1], 0.4), 0.0);
+                pa.tile(c.x, c.y, l.cell * 0.96, alpha(self.painter.theme.blocks[piece.color as usize - 1], 0.4), 0.0);
             }
         }
         for burst in &self.bursts {
             let c = l.cell_center(burst.cell.0, burst.cell.1);
-            let color = BLOCKS[burst.color as usize - 1];
+            let color = self.painter.theme.blocks[burst.color as usize - 1];
             let k = (burst.t / 0.28).clamp(0.0, 1.0);
             // Swell, flash white, vanish.
             let size = l.cell * (1.0 + 0.25 * (k * 3.14).sin()) * (1.0 - k * k);
@@ -800,12 +741,12 @@ impl App {
                 size = l.cell + (small - l.cell) * e;
             }
             let fits = crate::game::fits_anywhere(self.game.mask(), piece.shape);
-            let color = alpha(BLOCKS[piece.color as usize - 1], if fits { 1.0 } else { 0.35 });
+            let color = alpha(self.painter.theme.blocks[piece.color as usize - 1], if fits { 1.0 } else { 0.35 });
             self.piece(piece, center, size, color);
         }
         if self.game.score == 0 && self.drag.is_none() {
             let a = 0.6 + 0.4 * (self.age * 3.0).sin();
-            pa.text(t.hint, W / 2.0, l.tray_y + 92.0, 15.0, alpha(MUTED, a), 1.0, 370.0);
+            pa.text(t.hint, W / 2.0, l.tray_y + 92.0, 15.0, alpha(self.painter.theme.muted, a), 1.0, 370.0);
         }
 
         for part in &self.particles {
@@ -818,7 +759,7 @@ impl App {
             let small = (l.slot_w * 0.9 / pw.max(ph) as f32).min(24.0);
             let e = ease_out(lift);
             let pos = l.slot_center(slot).lerp(center, e);
-            self.piece(piece, pos, small + (l.cell - small) * e, BLOCKS[piece.color as usize - 1]);
+            self.piece(piece, pos, small + (l.cell - small) * e, self.painter.theme.blocks[piece.color as usize - 1]);
         }
         for f in &self.floaters {
             if f.t < 0.0 {
@@ -827,7 +768,7 @@ impl App {
             let fade = ((1.1 - f.t) * 3.0).clamp(0.0, 1.0);
             let y = f.pos.y - ease_out(f.t / 1.1) * 40.0;
             let zoom = ease_back(f.t / 0.25);
-            pa.text(&f.text, f.pos.x, y + 2.0, f.size, alpha(BLACK, 0.5 * fade), zoom, 370.0);
+            pa.text(&f.text, f.pos.x, y + 2.0, f.size, alpha(self.painter.theme.bg_top, 0.7 * fade), zoom, 370.0);
             pa.text(&f.text, f.pos.x, y, f.size, alpha(f.color, fade), zoom, 370.0);
         }
     }
@@ -843,9 +784,9 @@ impl App {
         let t = self.text();
         let k = ease_out(self.modal_age / 0.25);
         self.painter.dim(0.75 * k);
-        let top = h / 2.0 - 250.0 + (1.0 - k) * 60.0;
-        self.painter.rrect(Rect::new(30.0, top, 340.0, 500.0), 26.0, PANEL);
-        self.painter.text(t.settings, W / 2.0, top + 38.0, 28.0, WHITE, 1.0, 300.0);
+        let top = h / 2.0 - 300.0 + (1.0 - k) * 60.0;
+        self.painter.rrect(Rect::new(30.0, top, 340.0, 600.0), 26.0, self.painter.theme.panel);
+        self.painter.text(t.settings, W / 2.0, top + 38.0, 28.0, self.painter.theme.text, 1.0, 300.0);
 
         if !is_mouse_button_down(MouseButton::Left) {
             if self.slider.take().is_some() {
@@ -863,10 +804,10 @@ impl App {
                 Slider::Music => self.settings.music,
                 Slider::Sounds => self.settings.sounds,
             };
-            self.painter.text(label, W / 2.0, y, 18.0, MUTED, 1.0, 280.0);
-            self.painter.rrect(Rect::new(x0, y + 26.0, width, 10.0), 5.0, WELL);
-            self.painter.rrect(Rect::new(x0, y + 26.0, width * value, 10.0), 5.0, ACCENT);
-            self.painter.circle(x0 + width * value, y + 31.0, 14.0, WHITE);
+            self.painter.text(label, W / 2.0, y, 18.0, self.painter.theme.muted, 1.0, 280.0);
+            self.painter.rrect(Rect::new(x0, y + 26.0, width, 10.0), 5.0, self.painter.theme.well);
+            self.painter.rrect(Rect::new(x0, y + 26.0, width * value, 10.0), 5.0, self.painter.theme.accent);
+            self.painter.circle(x0 + width * value, y + 31.0, 14.0, self.painter.theme.text);
             if tap.is_some_and(|p| Rect::new(x0 - 20.0, y + 10.0, width + 40.0, 44.0).contains(p)) {
                 self.slider = Some(which);
             }
@@ -885,33 +826,136 @@ impl App {
         let age = self.modal_age;
         let state = if self.settings.vibration { t.on } else { t.off };
         let label = format!("{}: {}", t.vibration, state);
-        let color = if self.settings.vibration { ACCENT } else { WELL };
+        let th = self.painter.theme;
+        let color = if self.settings.vibration { th.accent } else { th.well };
         if self.button(Rect::new(70.0, top + 260.0, 260.0, 52.0), &label, color, age, &mut tap) {
             self.settings.vibration = !self.settings.vibration;
             self.buzz(40);
             self.save();
         }
-        let label = format!("{}: {}", t.language, t.name);
-        if self.button(Rect::new(70.0, top + 328.0, 260.0, 52.0), &label, WELL, age, &mut tap) {
-            self.goto(Screen::Language);
+        let row = Rect::new(70.0, top + 328.0, 260.0, 52.0);
+        let label = format!("     {}", t.name);
+        let language = self.button(row, &label, self.painter.theme.well, age, &mut tap);
+        self.globe(vec2(row.x + 34.0, row.y + row.h / 2.0), self.painter.theme.text);
+        if language {
+            // Open with the current language in view.
+            self.scroll = (self.settings.lang as f32 - 3.0).max(0.0) * 58.0;
+            self.swipe = None;
+            self.open(Modal::Language);
             return;
+        }
+        // Theme swatches: each shows its background and accent.
+        let th = self.painter.theme;
+        self.painter.text(t.theme, W / 2.0, top + 408.0, 18.0, th.muted, 1.0, 280.0);
+        for (i, theme) in THEMES.iter().enumerate() {
+            let c = vec2(75.0 + i as f32 * 50.0, top + 448.0);
+            if i == self.settings.theme {
+                self.painter.circle(c.x, c.y, 23.0, th.text);
+            }
+            self.painter.circle(c.x, c.y, 20.0, theme.muted);
+            self.painter.circle(c.x, c.y, 18.5, theme.bg_bottom);
+            self.painter.circle(c.x, c.y, 9.0, theme.accent);
+            if tap.is_some_and(|p| p.distance(c) < 25.0) {
+                tap = None;
+                self.settings.theme = i;
+                self.painter.theme = theme;
+                self.audio.click(self.settings.sounds);
+                self.buzz(10);
+                self.save();
+            }
         }
         let playing = self.screen == Screen::Play;
         if playing
-            && self.button(Rect::new(70.0, top + 406.0, 124.0, 56.0), t.new_game, WELL, age, &mut tap)
+            && self.button(Rect::new(70.0, top + 502.0, 124.0, 56.0), t.new_game, self.painter.theme.well, age, &mut tap)
         {
             self.start(true);
             return;
         }
         let done = if playing {
-            Rect::new(206.0, top + 406.0, 124.0, 56.0)
+            Rect::new(206.0, top + 502.0, 124.0, 56.0)
         } else {
-            Rect::new(70.0, top + 406.0, 260.0, 56.0)
+            Rect::new(70.0, top + 502.0, 260.0, 56.0)
         };
-        if self.button(done, t.done, GOLD, age, &mut tap) {
+        if self.button(done, t.done, self.painter.theme.gold, age, &mut tap) {
             self.modal = Modal::None;
             self.save();
         }
+    }
+
+    /// A scrollable list: drag or use the wheel, tap to choose.
+    fn language_modal(&mut self, p: Vec2) {
+        const ROW: f32 = 58.0;
+        let h = self.painter.view.h;
+        let th = self.painter.theme;
+        let k = ease_out(self.modal_age / 0.25);
+        self.painter.dim(0.75 * k);
+        let panel = Rect::new(30.0, 60.0 + (1.0 - k) * 60.0, 340.0, h - 120.0);
+        self.painter.rrect(panel, 26.0, th.panel);
+        let list = Rect::new(panel.x + 20.0, panel.y + 72.0, panel.w - 40.0, panel.h - 92.0);
+        let max = (LANGS.len() as f32 * ROW - list.h).max(0.0);
+        self.scroll = (self.scroll - mouse_wheel().1.signum() * ROW).clamp(0.0, max);
+
+        let mut chosen = None;
+        let down = is_mouse_button_down(MouseButton::Left);
+        if self.modal_age > 0.0 && is_mouse_button_pressed(MouseButton::Left) {
+            self.swipe = Some((p, self.scroll, false));
+        }
+        if let Some((from, start, moved)) = self.swipe {
+            let moved = moved || (p.y - from.y).abs() > 8.0;
+            if moved {
+                self.scroll = (start + from.y - p.y).clamp(0.0, max);
+            }
+            self.swipe = Some((from, start, moved));
+            if !down {
+                self.swipe = None;
+                if !moved && list.contains(p) {
+                    chosen = Some(((p.y - list.y + self.scroll) / ROW) as usize);
+                } else if !moved && !panel.contains(p) {
+                    self.open(Modal::Settings);
+                    return;
+                }
+            }
+        }
+
+        for (i, lang) in LANGS.iter().enumerate() {
+            let y = list.y + i as f32 * ROW - self.scroll;
+            // Rows fade out at the edges instead of being cut.
+            let over = (list.y - y).max(y + ROW - 8.0 - (list.y + list.h)).max(0.0);
+            let a = 1.0 - over / 20.0;
+            if a <= 0.0 {
+                continue;
+            }
+            let (fill, ink) = if i == self.settings.lang { (th.accent, th.on_accent) } else { (th.well, th.text) };
+            self.painter.rrect(Rect::new(list.x, y, list.w, ROW - 8.0), 16.0, alpha(fill, a));
+            self.painter.text(lang.name, W / 2.0, y + 25.0, 21.0, alpha(ink, a), 1.0, list.w - 20.0);
+        }
+        // Title is drawn after the rows so they pass underneath it.
+        self.painter.rrect(Rect::new(panel.x, panel.y, panel.w, 66.0), 26.0, th.panel);
+        self.painter.text(self.text().language, W / 2.0, panel.y + 38.0, 26.0, th.text, 1.0, 300.0);
+
+        if let Some(i) = chosen.filter(|&i| i < LANGS.len()) {
+            self.settings.lang = i;
+            self.audio.click(self.settings.sounds);
+            self.buzz(10);
+            self.save();
+            self.open(Modal::Settings);
+        }
+    }
+
+    /// The icon on the language button.
+    fn globe(&self, c: Vec2, color: Color) {
+        let ring = |rx: f32| {
+            for i in 0..24 {
+                let at = |i: i32| {
+                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                    c + vec2(a.cos() * rx, a.sin() * 12.0)
+                };
+                self.painter.line(at(i), at(i + 1), 1.8, color);
+            }
+        };
+        ring(12.0);
+        ring(5.0);
+        self.painter.line(c - vec2(12.0, 0.0), c + vec2(12.0, 0.0), 1.8, color);
     }
 
     fn over_modal(&mut self, mut tap: Option<Vec2>) {
@@ -920,18 +964,18 @@ impl App {
         let k = ease_back(self.modal_age / 0.35);
         self.painter.dim(0.7 * ease_out(self.modal_age / 0.3));
         let top = h / 2.0 - 180.0 + (1.0 - k) * 80.0;
-        self.painter.rrect(Rect::new(30.0, top, 340.0, 360.0), 26.0, PANEL);
-        self.painter.text(t.game_over, W / 2.0, top + 50.0, 30.0, WHITE, 1.0, 300.0);
+        self.painter.rrect(Rect::new(30.0, top, 340.0, 360.0), 26.0, self.painter.theme.panel);
+        self.painter.text(t.game_over, W / 2.0, top + 50.0, 30.0, self.painter.theme.text, 1.0, 300.0);
         let counted = self.game.score as f32 * ease_out(self.modal_age / 0.9);
-        self.painter.text(&format!("{counted:.0}"), W / 2.0, top + 120.0, 56.0, GOLD, 1.0, 300.0);
+        self.painter.text(&format!("{counted:.0}"), W / 2.0, top + 120.0, 56.0, self.painter.theme.gold, 1.0, 300.0);
         let best = format!("{}: {}", t.best, self.best);
-        self.painter.text(&best, W / 2.0, top + 170.0, 18.0, MUTED, 1.0, 300.0);
+        self.painter.text(&best, W / 2.0, top + 170.0, 18.0, self.painter.theme.muted, 1.0, 300.0);
         let age = self.modal_age - 0.4;
-        if self.button(Rect::new(70.0, top + 204.0, 260.0, 62.0), t.again, ACCENT, age, &mut tap) {
+        if self.button(Rect::new(70.0, top + 204.0, 260.0, 62.0), t.again, self.painter.theme.accent, age, &mut tap) {
             self.start(true);
             return;
         }
-        if self.button(Rect::new(70.0, top + 282.0, 260.0, 52.0), t.home, WELL, age - 0.08, &mut tap) {
+        if self.button(Rect::new(70.0, top + 282.0, 260.0, 52.0), t.home, self.painter.theme.well, age - 0.08, &mut tap) {
             self.goto(Screen::Home);
         }
     }
