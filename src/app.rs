@@ -521,11 +521,17 @@ impl App {
             }
             let mid = vec2(W / 2.0, l.board.y + l.board.h / 2.0);
             let t = self.text();
-            if mv.combo > 1 {
-                let level = tier(mv.combo);
+            // Three or more lines at once are a show of their own.
+            let massive = mv.lines >= 3;
+            if mv.combo > 1 || massive {
+                let level = tier(mv.combo).max(if massive { mv.lines as usize } else { 0 }).min(4);
                 let color = self.tier_color(level);
                 self.floaters.push(Floater {
-                    text: format!("{} x{}", t.combo, mv.combo),
+                    text: if mv.combo > 1 {
+                        format!("{} x{}", t.combo, mv.combo)
+                    } else {
+                        format!("x{}", mv.lines)
+                    },
                     pos: mid,
                     size: 38.0 + 6.0 * level as f32,
                     color,

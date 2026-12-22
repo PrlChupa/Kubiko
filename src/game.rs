@@ -7,33 +7,35 @@ pub const COLORS: u8 = 6;
 
 pub type Cells = &'static [(u8, u8)];
 
-/// (cells, weight when the board is open, weight when the board is crowded)
-pub const SHAPES: &[(Cells, u32, u32)] = &[
-    (&[(0, 0)], 2, 9),
-    (&[(0, 0), (1, 0)], 4, 10),
-    (&[(0, 0), (0, 1)], 4, 10),
-    (&[(0, 0), (1, 0), (2, 0)], 6, 8),
-    (&[(0, 0), (0, 1), (0, 2)], 6, 8),
-    (&[(0, 0), (1, 0), (0, 1)], 5, 8),
-    (&[(0, 0), (1, 0), (1, 1)], 5, 8),
-    (&[(0, 0), (0, 1), (1, 1)], 5, 8),
-    (&[(1, 0), (0, 1), (1, 1)], 5, 8),
-    (&[(0, 0), (1, 0), (2, 0), (3, 0)], 6, 3),
-    (&[(0, 0), (0, 1), (0, 2), (0, 3)], 6, 3),
-    (&[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)], 4, 1),
-    (&[(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)], 4, 1),
-    (&[(0, 0), (1, 0), (0, 1), (1, 1)], 8, 5),
-    (&[(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)], 5, 1),
-    (&[(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)], 5, 1),
-    (&[(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)], 3, 0),
-    (&[(0, 0), (1, 0), (2, 0), (1, 1)], 3, 2),
-    (&[(1, 0), (0, 1), (1, 1), (2, 1)], 3, 2),
-    (&[(0, 0), (0, 1), (0, 2), (1, 2)], 3, 2),
-    (&[(1, 0), (1, 1), (1, 2), (0, 2)], 3, 2),
-    (&[(1, 0), (2, 0), (0, 1), (1, 1)], 2, 2),
-    (&[(0, 0), (1, 0), (1, 1), (2, 1)], 2, 2),
-    (&[(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)], 2, 1),
-    (&[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)], 2, 1),
+/// Saved games refer to shapes by index: only ever append.
+pub const SHAPES: &[Cells] = &[
+    &[(0, 0)],
+    &[(0, 0), (1, 0)],
+    &[(0, 0), (0, 1)],
+    &[(0, 0), (1, 0), (2, 0)],
+    &[(0, 0), (0, 1), (0, 2)],
+    &[(0, 0), (1, 0), (0, 1)],
+    &[(0, 0), (1, 0), (1, 1)],
+    &[(0, 0), (0, 1), (1, 1)],
+    &[(1, 0), (0, 1), (1, 1)],
+    &[(0, 0), (1, 0), (2, 0), (3, 0)],
+    &[(0, 0), (0, 1), (0, 2), (0, 3)],
+    &[(0, 0), (1, 0), (2, 0), (3, 0), (4, 0)],
+    &[(0, 0), (0, 1), (0, 2), (0, 3), (0, 4)],
+    &[(0, 0), (1, 0), (0, 1), (1, 1)],
+    &[(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)],
+    &[(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2)],
+    &[(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (2, 2)],
+    &[(0, 0), (1, 0), (2, 0), (1, 1)],
+    &[(1, 0), (0, 1), (1, 1), (2, 1)],
+    &[(0, 0), (0, 1), (0, 2), (1, 2)],
+    &[(1, 0), (1, 1), (1, 2), (0, 2)],
+    &[(1, 0), (2, 0), (0, 1), (1, 1)],
+    &[(0, 0), (1, 0), (1, 1), (2, 1)],
+    &[(0, 0), (1, 0), (2, 0), (0, 1), (0, 2)],
+    &[(0, 0), (1, 0), (2, 0), (2, 1), (2, 2)],
+    &[(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (2, 1), (3, 1)],
+    &[(0, 0), (1, 0), (0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)],
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +47,7 @@ pub struct Piece {
 
 impl Piece {
     pub fn cells(&self) -> Cells {
-        SHAPES[self.shape].0
+        SHAPES[self.shape]
     }
 
     /// Width and height in cells.
@@ -61,13 +63,15 @@ const FAMILY: [u8; SHAPES.len()] = [
     0, // single
     1, 1, 1, 1, // short lines
     2, 2, 2, 2, // small corners
-    1, 1, 1, 1, // long lines
+    9, 9, 9, 9, // long lines
     3, // square
-    4, 4, 4, // large blocks
+    4, 4, // blocks 3x2
+    10, // large square
     5, 5, // T
     6, 6, // L
     7, 7, // S
     8, 8, // large corners
+    4, 4, // blocks 4x2
 ];
 
 /// Occupancy bitboard: bit `y * 8 + x`.
@@ -75,7 +79,7 @@ pub type Mask = u64;
 
 pub fn shape_mask(shape: usize, x: usize, y: usize) -> Option<Mask> {
     let mut m = 0;
-    for &(dx, dy) in SHAPES[shape].0 {
+    for &(dx, dy) in SHAPES[shape] {
         let (cx, cy) = (x + dx as usize, y + dy as usize);
         if cx >= N || cy >= N {
             return None;
@@ -154,28 +158,43 @@ pub fn safe(m: Mask, shapes: &[usize]) -> bool {
     })
 }
 
-/// The most useful place for a shape: (lines cleared, how full it leaves the
-/// lines it touches, board afterwards).
-fn best_spot(m: Mask, shape: usize) -> Option<(u32, u32, Mask)> {
-    (0..N * N)
-        .filter_map(|i| shape_mask(shape, i % N, i / N).filter(|s| s & m == 0))
-        .map(|s| {
-            let full = m | s;
-            let (rows, cols) = full_lines(full);
-            let mut packing = 0;
-            for i in 0..N {
-                for line in [0xFFu64 << (i * N), 0x0101_0101_0101_0101u64 << i] {
-                    if s & line != 0 {
-                        let filled = (full & line).count_ones();
-                        packing += filled * filled;
-                    }
-                }
-            }
-            // Per placed cell, or the biggest shape would always look best.
-            let packing = packing * 8 / s.count_ones();
-            (rows.count_ones() + cols.count_ones(), packing, clear_full(full))
+/// Worth of finishing this many lines with one piece. Several at once count
+/// for far more than the same lines one by one; a lone line earns nothing extra.
+fn reward(lines: u32) -> i32 {
+    [0, 0, 30, 140, 200, 240][lines.min(5) as usize]
+}
+
+/// How pleasant a board is to continue on: empty and without ragged edges.
+fn tidiness(m: Mask) -> i32 {
+    const LEFT: Mask = 0x7F7F_7F7F_7F7F_7F7F;
+    let across = ((m ^ (m >> 1)) & LEFT).count_ones();
+    let down = ((m ^ (m >> 8)) & (Mask::MAX >> 8)).count_ones();
+    -2 * m.count_ones() as i32 - 3 * (across + down) as i32
+}
+
+/// The best clear a single large piece could make here next.
+fn promise(m: Mask) -> i32 {
+    const LARGE: [usize; 7] = [11, 12, 14, 15, 16, 25, 26];
+    LARGE
+        .iter()
+        .flat_map(|&s| placements(s))
+        .filter(|&&p| p & m == 0)
+        .map(|&p| {
+            let (rows, cols) = full_lines(m | p);
+            reward(rows.count_ones() + cols.count_ones())
         })
-        .max_by_key(|p| (p.0, p.1))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A partly planned tray.
+#[derive(Clone, Copy)]
+struct Plan {
+    shapes: [usize; 3],
+    board: Mask,
+    /// Reward collected so far, and the estimate used for ranking.
+    earned: i32,
+    rank: i32,
 }
 
 #[derive(Clone)]
@@ -208,13 +227,20 @@ pub struct Move {
     pub dealt: bool,
 }
 
+/// Tuned with the `rhythm` test below.
+const BEAM: usize = 24;
+const BULK: i32 = 6;
+const LUCK: u32 = 30;
+const SEEN: i32 = 12;
+
 #[derive(Clone)]
 pub struct Game {
     pub board: [[u8; N]; N],
     pub tray: [Option<Piece>; 3],
     pub score: u32,
     pub combo: u32,
-    /// Moves since the last cleared line; the combo survives two misses.
+    /// Moves since the last cleared line; the combo survives four misses, long
+    /// enough to build up for the next big clear.
     pub misses: u32,
     pub rng: Rng,
     /// Recently dealt shapes, so the next trays look different. Not saved.
@@ -296,7 +322,7 @@ impl Game {
             }
         } else {
             self.misses += 1;
-            if self.misses >= 3 {
+            if self.misses >= 5 {
                 self.combo = 0;
             }
         }
@@ -340,15 +366,14 @@ impl Game {
     /// Three shapes that are *safe*: whatever order and places the player
     /// picks, the rest still fit. So nothing ever has to be swapped or rescued.
     ///
-    /// Among safe trays it prefers ones planned to clear lines, with shapes
-    /// from different families.
+    /// Among safe trays it prefers large pieces that together wipe out several
+    /// lines at once, or prepare that for the next tray.
     fn choose(&mut self, board: Mask) -> [usize; 3] {
-        const ATTEMPTS: u32 = 120;
-        for attempt in 0..ATTEMPTS {
-            // Early tries aim for combos; later ones settle for smaller pieces.
-            let shapes = self.plan(board, attempt * 100 / ATTEMPTS);
-            if let Some(shapes) = shapes.filter(|s| safe(board, s)) {
-                return shapes;
+        for bulk in [BULK, 0, -8] {
+            for plan in self.plan(board, bulk) {
+                if safe(board, &plan.shapes) {
+                    return self.shuffled(plan.shapes);
+                }
             }
         }
         // A crowded board: the smallest safe shapes, repeating one only if forced.
@@ -357,7 +382,7 @@ impl Game {
             let j = self.rng.below(i as u32 + 1) as usize;
             order.swap(i, j);
         }
-        order.sort_by_key(|&s| SHAPES[s].0.len());
+        order.sort_by_key(|&s| SHAPES[s].len());
         let mut tray = [0usize; 3]; // single cells are always safe
         let mut chosen = 0;
         for &shape in &order {
@@ -375,62 +400,64 @@ impl Game {
         tray
     }
 
-    /// Pick shapes one after another, each planned on the board the previous
-    /// one leaves behind: one that can finish a line there if possible,
-    /// otherwise one that brings lines closest to full.
-    fn plan(&mut self, mut board: Mask, caution: u32) -> Option<[usize; 3]> {
-        let mut shapes = [0usize; 3];
+    /// Plan whole trays: play three pieces of different families in a row in
+    /// the best places, keeping the most promising lines of play (beam search).
+    /// `bulk` is the bonus per cell of a piece. Best trays come first.
+    fn plan(&mut self, board: Mask, bulk: i32) -> Vec<Plan> {
+        // Luck and recent trays shift each shape's appeal, so games differ.
+        let appeal: Vec<i32> = (0..SHAPES.len())
+            .map(|s| {
+                let seen = self.recent.iter().filter(|&&r| r == s).count() as i32;
+                bulk * SHAPES[s].len() as i32 + self.rng.below(LUCK) as i32 - SEEN * seen
+            })
+            .collect();
+        let mut beam = vec![Plan { shapes: [0; 3], board, earned: 0, rank: 0 }];
         for n in 0..3 {
-            let plans: Vec<Option<(u32, u32, Mask)>> =
-                (0..SHAPES.len()).map(|shape| best_spot(board, shape)).collect();
-            let can_clear = plans.iter().flatten().any(|p| p.0 > 0);
-            let top = plans.iter().flatten().map(|p| p.1).max().unwrap_or(0);
-            let small = self.rng.below(100) < caution;
-            let weights: Vec<u32> = plans
-                .iter()
-                .enumerate()
-                .map(|(shape, plan)| {
-                    let Some((lines, packing, _)) = *plan else { return 0 };
-                    if shapes[..n].iter().any(|&s| FAMILY[s] == FAMILY[shape]) {
-                        return 0;
+            let mut next = Vec::with_capacity(beam.len() * SHAPES.len());
+            for plan in &beam {
+                for shape in 0..SHAPES.len() {
+                    if plan.shapes[..n].iter().any(|&s| FAMILY[s] == FAMILY[shape]) {
+                        continue;
                     }
-                    let size = SHAPES[shape].0.len() as u32;
-                    let fit = if small { (10 - size).pow(2) } else { size.min(6).pow(2) };
-                    let weight = if can_clear {
-                        lines * lines * fit * 40
-                    } else if packing * 10 >= top * 7 {
-                        fit * 4
-                    } else {
-                        0
-                    };
-                    let seen = self.recent.iter().filter(|&&s| s == shape).count() as u32;
-                    weight.div_ceil(1 + 4 * seen)
-                })
-                .collect();
-            if weights.iter().all(|&w| w == 0) {
-                return None;
+                    let best = placements(shape)
+                        .iter()
+                        .filter(|&&p| p & plan.board == 0)
+                        .map(|&p| {
+                            let full = plan.board | p;
+                            let (rows, cols) = full_lines(full);
+                            let after = clear_full(full);
+                            let gain = reward(rows.count_ones() + cols.count_ones());
+                            (gain + tidiness(after), gain, after)
+                        })
+                        .max_by_key(|b| b.0);
+                    let Some((_, gain, after)) = best else { continue };
+                    let mut shapes = plan.shapes;
+                    shapes[n] = shape;
+                    let earned = plan.earned + gain + appeal[shape];
+                    let rank = earned + tidiness(after);
+                    next.push(Plan { shapes, board: after, earned, rank });
+                }
             }
-            shapes[n] = self.pick(&weights);
-            board = plans[shapes[n]]?.2;
+            // Look further ahead for the best few only.
+            next.sort_unstable_by_key(|p| -p.rank);
+            next.truncate(BEAM * 3);
+            for p in &mut next {
+                p.rank += promise(p.board) * 3 / 5;
+            }
+            next.sort_unstable_by_key(|p| -p.rank);
+            next.truncate(BEAM);
+            beam = next;
         }
-        // Shuffle so the order to play is the player's to find.
+        beam
+    }
+
+    /// The order to play is the player's to find.
+    fn shuffled(&mut self, mut shapes: [usize; 3]) -> [usize; 3] {
         for i in (1..3).rev() {
             let j = self.rng.below(i as u32 + 1) as usize;
             shapes.swap(i, j);
         }
-        Some(shapes)
-    }
-
-    fn pick(&mut self, weights: &[u32]) -> usize {
-        let total: u32 = weights.iter().sum();
-        let mut r = self.rng.below(total.max(1));
-        for (i, &w) in weights.iter().enumerate() {
-            if r < w {
-                return i;
-            }
-            r -= w;
-        }
-        0
+        shapes
     }
 
     pub fn serialize(&self) -> String {
@@ -618,51 +645,133 @@ mod tests {
         println!("random taps: {repeated} of {trays} trays repeat a shape, {} cells", filled / 40_000);
     }
 
-    /// Share of moves that clear a line, board fill and best combo.
-    /// `sensible` takes the biggest clear, else packs lines; otherwise random.
-    fn rhythm(sensible: bool) -> (u32, u32, u32) {
-        let (mut clears, mut filled, mut combos, moves) = (0, 0, 0, 1000u32);
-        for seed in 1..=20u64 {
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Player {
+        /// Thinks the whole tray through.
+        Thoughtful,
+        /// Takes the biggest clear of the moment, else stays tidy.
+        Greedy,
+        Random,
+    }
+
+    #[derive(Debug, Default)]
+    struct Stats {
+        /// Moves by number of lines cleared at once (last entry: 5 or more).
+        lines: [u32; 6],
+        filled: u32,
+        moves: u32,
+        cells: u32,
+        repeats: u32,
+        slowest_ms: u128,
+    }
+
+    /// Best first move for the remaining tray, looking at every order.
+    fn think(m: Mask, tray: &[(usize, usize)], depth: usize) -> (i32, usize, Mask) {
+        let mut options = Vec::new();
+        for &(slot, shape) in tray {
+            for &p in placements(shape).iter().filter(|&&p| p & m == 0) {
+                let (r, c) = full_lines(m | p);
+                let after = clear_full(m | p);
+                let gain = reward(r.count_ones() + c.count_ones());
+                options.push((gain + tidiness(after), gain, slot, p, after));
+            }
+        }
+        options.sort_unstable_by_key(|o| -o.0);
+        options.truncate(if depth == 0 { 40 } else { 12 });
+        let mut best = (i32::MIN, 0, 0);
+        for (_, gain, slot, p, after) in options {
+            let rest: Vec<_> = tray.iter().copied().filter(|t| t.0 != slot).collect();
+            let value = gain
+                + if rest.is_empty() {
+                    tidiness(after) + promise(after) * 3 / 5
+                } else {
+                    think(after, &rest, depth + 1).0
+                };
+            if value > best.0 {
+                best = (value, slot, p);
+            }
+        }
+        best
+    }
+
+    fn rhythm(player: Player, games: u64, moves: u32) -> Stats {
+        let mut st = Stats::default();
+        for seed in 1..=games {
             let mut g = Game::new(seed);
             let mut rng = Rng(seed ^ 0xABCD);
-            let mut best = 0;
             for _ in 0..moves {
-                let mut options = Vec::new();
-                for slot in 0..3 {
-                    let Some(p) = g.tray[slot] else { continue };
-                    for i in 0..N * N {
-                        if let Some(s) = shape_mask(p.shape, i % N, i / N).filter(|s| s & g.mask() == 0) {
-                            let full = g.mask() | s;
-                            let (r, c) = full_lines(full);
-                            let after = clear_full(full);
-                            let edges = ((after ^ (after >> 1)) & 0x7F7F_7F7F_7F7F_7F7F).count_ones()
-                                + (after ^ (after >> 8)).count_ones();
-                            let score = (r.count_ones() + c.count_ones()) * 1000 + 500 - edges;
-                            options.push((score, slot, i % N, i / N));
-                        }
+                let tray: Vec<(usize, usize)> =
+                    (0..3).filter_map(|i| g.tray[i].map(|p| (i, p.shape))).collect();
+                let m = g.mask();
+                let (slot, spot) = match player {
+                    Player::Thoughtful => {
+                        let (_, slot, p) = think(m, &tray, 0);
+                        (slot, p)
                     }
-                }
-                let c = if sensible {
-                    *options.iter().max().unwrap()
-                } else {
-                    options[rng.below(options.len() as u32) as usize]
+                    _ => {
+                        let mut options = Vec::new();
+                        for &(slot, shape) in &tray {
+                            for &p in placements(shape).iter().filter(|&&p| p & m == 0) {
+                                let (r, c) = full_lines(m | p);
+                                let lines = (r.count_ones() + c.count_ones()) as i32;
+                                options.push((lines * 1000 + tidiness(clear_full(m | p)), slot, p));
+                            }
+                        }
+                        let o = if player == Player::Greedy {
+                            *options.iter().max().unwrap()
+                        } else {
+                            options[rng.below(options.len() as u32) as usize]
+                        };
+                        (o.1, o.2)
+                    }
                 };
-                let mv = g.place(c.1, c.2, c.3).unwrap();
-                clears += u32::from(mv.lines > 0);
-                filled += g.mask().count_ones();
-                best = best.max(mv.combo);
+                let shape = g.tray[slot].unwrap().shape;
+                let at = (0..N * N).find(|i| shape_mask(shape, i % N, i / N) == Some(spot)).unwrap();
+                let start = std::time::Instant::now();
+                let mv = g.place(slot, at % N, at / N).unwrap();
+                st.slowest_ms = st.slowest_ms.max(start.elapsed().as_millis());
+                st.lines[mv.lines.min(5) as usize] += 1;
+                st.filled += g.mask().count_ones();
+                st.moves += 1;
+                st.cells += SHAPES[shape].len() as u32;
+                if mv.dealt {
+                    let t: Vec<usize> = g.tray.iter().flatten().map(|p| p.shape).collect();
+                    st.repeats += u32::from(t[0] == t[1] || t[0] == t[2] || t[1] == t[2]);
+                }
             }
-            combos += best;
         }
-        (clears * 100 / (20 * moves), filled / (20 * moves), combos / 20)
+        st
+    }
+
+    fn report(player: Player, st: &Stats) {
+        let pct = |n: u32| n as f32 * 100.0 / st.moves as f32;
+        println!(
+            "{player:?}: 1 line {:.0}%, 2 {:.0}%, 3 {:.0}%, 4 {:.0}%, 5+ {:.0}% of moves; board {} cells, piece {:.1}, repeats {}, slowest {} ms",
+            pct(st.lines[1]), pct(st.lines[2]), pct(st.lines[3]), pct(st.lines[4]), pct(st.lines[5]),
+            st.filled / st.moves, st.cells as f32 / st.moves as f32, st.repeats, st.slowest_ms,
+        );
     }
 
     #[test]
-    fn combos_come_often() {
-        let (clears, filled, combo) = rhythm(true);
-        println!("sensible: {clears}% of moves clear, {filled} cells, best combo {combo}");
-        assert!(clears >= 35);
-        let (clears, filled, combo) = rhythm(false);
-        println!("random: {clears}% of moves clear, {filled} cells, best combo {combo}");
+    fn a_thoughtful_player_clears_many_lines_at_once_on_an_open_board() {
+        let st = rhythm(Player::Thoughtful, 10, 300);
+        report(Player::Thoughtful, &st);
+        let massive: u32 = st.lines[3..].iter().sum();
+        assert!(massive * 100 >= st.moves * 12);
+        assert!(st.filled / st.moves <= 14);
+        assert_eq!(st.repeats, 0);
+    }
+
+    #[test]
+    fn a_greedy_player_keeps_the_board_open_too() {
+        let st = rhythm(Player::Greedy, 10, 600);
+        report(Player::Greedy, &st);
+        assert!(st.filled / st.moves <= 14);
+        assert_eq!(st.repeats, 0);
+    }
+
+    #[test]
+    fn random_taps_never_get_stuck() {
+        report(Player::Random, &rhythm(Player::Random, 10, 600));
     }
 }
