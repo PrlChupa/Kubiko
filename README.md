@@ -3,6 +3,13 @@
 Маленькая, быстрая и добрая блок-головоломка с открытым кодом, написанная на Rust.
 *A small, fast and forgiving open-source block puzzle written in Rust.*
 
+## Скачать
+
+Готовые файлы — на странице [релизов](https://github.com/PrlChupa/Kubiko/releases/latest):
+
+- **Windows:** `Kubiko.exe`
+- **Android 8+:** `Kubiko.apk` (подписан отладочным ключом)
+
 ## Как играть
 
 Перетаскивайте фигуры на поле 8×8. Заполненный ряд или столбец исчезает.
