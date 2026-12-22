@@ -7,6 +7,7 @@ mod platform;
 mod record;
 mod settings;
 mod splash;
+mod update;
 
 use macroquad::prelude::*;
 

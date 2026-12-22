@@ -21,6 +21,38 @@ mod imp {
         }
     }
 
+    pub const CAN_UPDATE: bool = true;
+
+    pub fn download(url: &str, path: &std::path::Path) {
+        with_strings("download", &[url, &path.to_string_lossy()]);
+    }
+
+    /// Hands the file to the system, which asks the player and restarts us.
+    pub fn install(path: &std::path::Path) -> Option<bool> {
+        with_strings("install", &[&path.to_string_lossy()]);
+        Some(false)
+    }
+
+    pub fn remove_replaced() {}
+
+    /// Calls an activity method that takes one or two strings.
+    fn with_strings(method: &str, args: &[&str]) {
+        unsafe {
+            let env = attach_jni_env();
+            let java = |s: &str| {
+                let s = std::ffi::CString::new(s).unwrap_or_default();
+                ((**env).NewStringUTF.unwrap())(env, s.as_ptr())
+            };
+            match args {
+                [a] => { call_void_method!(env, ACTIVITY, method, "(Ljava/lang/String;)V", java(a)); }
+                [a, b] => {
+                    call_void_method!(env, ACTIVITY, method, "(Ljava/lang/String;Ljava/lang/String;)V", java(a), java(b));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn string(method: &str) -> String {
         unsafe {
             let env = attach_jni_env();
@@ -57,6 +89,63 @@ mod imp {
     pub fn vibrate(_ms: u32) {}
 
     pub fn to_background() {}
+
+    pub const CAN_UPDATE: bool = cfg!(windows);
+
+    /// Windows brings its own curl, so the game needs no network code.
+    pub fn download(url: &str, path: &std::path::Path) {
+        use crate::update::with;
+        let (url, path) = (url.to_string(), path.to_path_buf());
+        std::thread::spawn(move || {
+            let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+            let mut curl = std::process::Command::new(std::path::Path::new(&root).join("System32").join("curl.exe"));
+            curl.args(["--fail", "--silent", "--location", "--proto", "=https", "--connect-timeout", "10"])
+                .args(["--max-time", "600", "--max-filesize", "100000000", "--output"])
+                .arg(with(&path, "part"))
+                .arg(&url);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut curl, 0x0800_0000); // no console window
+            let done = curl.status().is_ok_and(|s| s.success()) && std::fs::rename(with(&path, "part"), &path).is_ok();
+            if !done {
+                let _ = std::fs::write(with(&path, "err"), "");
+            }
+        });
+    }
+
+    /// Where the running program goes while a new one takes its place.
+    fn replaced(program: &std::path::Path) -> std::path::PathBuf {
+        crate::update::with(program, "replaced")
+    }
+
+    /// Puts the new program in place of this one and starts it.
+    pub fn install(path: &std::path::Path) -> Option<bool> {
+        let program = std::env::current_exe().ok()?;
+        let old = replaced(&program);
+        // A running program cannot be overwritten, but it can be renamed.
+        std::fs::rename(&program, &old).ok()?;
+        let started = std::fs::copy(path, &program).is_ok() && std::process::Command::new(&program).spawn().is_ok();
+        if !started {
+            let _ = std::fs::remove_file(&program);
+            let _ = std::fs::rename(&old, &program);
+            return None;
+        }
+        Some(true)
+    }
+
+    pub fn remove_replaced() {
+        let Ok(old) = std::env::current_exe().map(|p| replaced(&p)) else { return };
+        if old.exists() {
+            // The previous version may still be closing.
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    if std::fs::remove_file(&old).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+            });
+        }
+    }
 
     /// Window icons for every theme, `THEMES` order: 16, 32 and 64 pixels.
     macro_rules! icons {
@@ -153,7 +242,21 @@ mod imp {
     }
 }
 
-pub use imp::{locale, set_icon, startup_icon, to_background, vibrate};
+pub use imp::{download, install, locale, set_icon, startup_icon, to_background, vibrate, CAN_UPDATE};
+
+pub fn update_file(attempt: u32) -> Option<PathBuf> {
+    let dir = imp::data_dir()?.join("update");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{attempt}.bin")))
+}
+
+/// Leftovers of the last update.
+pub fn remove_old_updates() {
+    if let Some(dir) = imp::data_dir() {
+        let _ = std::fs::remove_dir_all(dir.join("update"));
+    }
+    imp::remove_replaced();
+}
 
 fn save_path() -> Option<PathBuf> {
     imp::data_dir().map(|d| d.join("save.txt"))

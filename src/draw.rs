@@ -294,9 +294,35 @@ impl Painter {
         draw_triangle(self.px(a.x, a.y), self.px(b.x, b.y), self.px(c.x, c.y), color);
     }
 
+    /// Splits text into lines no wider than `max_w`.
+    pub fn wrap(&self, text: &str, size: f32, max_w: f32) -> Vec<String> {
+        let width = |s: &str| measure_text(s, Some(&self.font), 64, size / 64.0).width;
+        let mut lines = vec![String::new()];
+        for word in text.split_whitespace() {
+            let line = lines.last_mut().unwrap();
+            let longer = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if line.is_empty() || width(&longer) <= max_w {
+                *line = longer;
+            } else {
+                lines.push(word.to_string());
+            }
+        }
+        lines
+    }
+
     /// Centered text. `zoom` animates it without rasterizing new glyph sizes;
     /// text wider than `max_w` is shrunk to fit.
     pub fn text(&self, text: &str, x: f32, y: f32, size: f32, color: Color, zoom: f32, max_w: f32) {
+        self.aligned(text, x, y, size, color, zoom, max_w, 0.5);
+    }
+
+    /// The same, starting at `x`.
+    pub fn text_left(&self, text: &str, x: f32, y: f32, size: f32, color: Color, max_w: f32) {
+        self.aligned(text, x, y, size, color, 1.0, max_w, 0.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn aligned(&self, text: &str, x: f32, y: f32, size: f32, color: Color, zoom: f32, max_w: f32, anchor: f32) {
         // Rasterize at the screen's real resolution: with Windows display scaling
         // one logical unit covers several pixels, and upscaled glyphs look blurry.
         let dpi = screen_dpi_scale().max(0.5);
@@ -311,7 +337,7 @@ impl Painter {
         let snap = |v: f32| (v * dpi).round() / dpi;
         draw_text_ex(
             text,
-            snap(p.x - m.width * k / 2.0),
+            snap(p.x - m.width * k * anchor),
             // Cap height is about 0.71 of the font size.
             snap(p.y + px as f32 / dpi * 0.355 * k),
             TextParams {

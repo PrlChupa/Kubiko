@@ -13,11 +13,15 @@ pub struct Settings {
     pub music: f32,
     pub sounds: f32,
     pub vibration: bool,
+    /// Look for a new version at start.
+    pub updates: bool,
 }
 
 pub struct Save {
     pub settings: Settings,
     pub best: u32,
+    /// The version that wrote the save; empty before 0.9.0.
+    pub seen: String,
     pub game: Option<Game>,
 }
 
@@ -32,8 +36,10 @@ pub fn parse(text: &str, locale: &str) -> Save {
             music: 0.4,
             sounds: 0.6,
             vibration: true,
+            updates: true,
         },
         best: 0,
+        seen: String::new(),
         game: None,
     };
     let s = &mut save.settings;
@@ -47,6 +53,8 @@ pub fn parse(text: &str, locale: &str) -> Save {
             "music" => s.music = volume(v, s.music),
             "sounds" => s.sounds = volume(v, s.sounds),
             "vibration" => s.vibration = v != "0",
+            "updates" => s.updates = v != "0",
+            "seen" => save.seen = v.into(),
             "best" => save.best = v.parse().unwrap_or(0),
             "game" => save.game = Game::deserialize(v),
             _ => {}
@@ -57,8 +65,9 @@ pub fn parse(text: &str, locale: &str) -> Save {
 
 pub fn serialize(s: &Settings, best: u32, game: Option<&Game>) -> String {
     let mut out = format!(
-        "lang={}\ntheme={}\ntrack={}\nmusic={}\nsounds={}\nvibration={}\nbest={best}\n",
+        "lang={}\ntheme={}\ntrack={}\nmusic={}\nsounds={}\nvibration={}\nupdates={}\nseen={}\nbest={best}\n",
         LANGS[s.lang].code, s.theme, s.track, s.music, s.sounds, s.vibration as u8,
+        s.updates as u8, crate::update::VERSION,
     );
     if let Some(game) = game {
         out += &format!("game={}\n", game.serialize());
@@ -72,7 +81,7 @@ mod tests {
 
     #[test]
     fn every_setting_survives_a_restart() {
-        let s = Settings { lang: 4, theme: 3, track: 2, music: 0.0, sounds: 0.25, vibration: false };
+        let s = Settings { lang: 4, theme: 3, track: 2, music: 0.0, sounds: 0.25, vibration: false, updates: false };
         let back = parse(&serialize(&s, 77, None), "ru-RU");
         assert_eq!(back.settings.lang, 4);
         assert_eq!(back.settings.theme, 3);
@@ -80,6 +89,8 @@ mod tests {
         assert_eq!(back.settings.music, 0.0);
         assert_eq!(back.settings.sounds, 0.25);
         assert!(!back.settings.vibration);
+        assert!(!back.settings.updates);
+        assert_eq!(back.seen, crate::update::VERSION);
         assert_eq!(back.best, 77);
     }
 

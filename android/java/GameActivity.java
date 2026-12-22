@@ -11,6 +11,14 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Locale;
 import android.util.Log;
 
@@ -25,9 +33,13 @@ import android.view.MotionEvent;
 import android.view.KeyEvent;
 import android.view.inputmethod.InputMethodManager;
 
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.ClipData;
@@ -457,5 +469,95 @@ public class GameActivity extends Activity {
                 on ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
                 PackageManager.DONT_KILL_APP);
         }
+    }
+
+    /** Saves a file in the background; `path` appears when done, `path.err` on failure. */
+    public void download(final String url, final String path) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+                    connection.setRequestProperty("User-Agent", "Kubiko");
+                    connection.setConnectTimeout(10000);
+                    connection.setReadTimeout(20000);
+                    if (connection.getResponseCode() != 200) throw new IOException("not found");
+                    File part = new File(path + ".part");
+                    try (InputStream in = connection.getInputStream(); OutputStream out = new FileOutputStream(part)) {
+                        copy(in, out);
+                    }
+                    if (!part.renameTo(new File(path))) throw new IOException("rename");
+                } catch (Exception e) {
+                    fail(path, "");
+                }
+            }
+        }).start();
+    }
+
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buffer = new byte[65536];
+        for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+    }
+
+    private static void fail(String path, String reason) {
+        try (OutputStream out = new FileOutputStream(path + ".err")) {
+            out.write(reason.getBytes("UTF-8"));
+        } catch (IOException e) {
+            Log.w("Kubiko", e);
+        }
+    }
+
+    /** Gives a downloaded package to the system installer, which asks the player. */
+    public void install(final String path) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    PackageInstaller installer = getPackageManager().getPackageInstaller();
+                    PackageInstaller.SessionParams params =
+                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                    params.setAppPackageName(getPackageName());
+                    File file = new File(path);
+                    try (PackageInstaller.Session session = installer.openSession(installer.createSession(params))) {
+                        try (InputStream in = new FileInputStream(file);
+                             OutputStream out = session.openWrite("kubiko", 0, file.length())) {
+                            copy(in, out);
+                            session.fsync(out);
+                        }
+                        session.commit(installResult(path).getIntentSender());
+                    }
+                } catch (Exception e) {
+                    Log.w("Kubiko", e);
+                    fail(path, "");
+                }
+            }
+        }).start();
+    }
+
+    private PendingIntent installResult(final String path) {
+        String action = getPackageName() + ".INSTALLED";
+        BroadcastReceiver receiver = new BroadcastReceiver() {
+            @Override
+            @SuppressWarnings("deprecation")
+            public void onReceive(Context context, Intent result) {
+                int status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    startActivity((Intent) result.getParcelableExtra(Intent.EXTRA_INTENT));
+                    return;
+                }
+                unregisterReceiver(this);
+                if (status != PackageInstaller.STATUS_SUCCESS) {
+                    fail(path, status == PackageInstaller.STATUS_FAILURE_ABORTED ? "cancelled" : "");
+                }
+            }
+        };
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(receiver, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(receiver, new IntentFilter(action));
+        }
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+            | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
+        return PendingIntent.getBroadcast(this, 0, new Intent(action).setPackage(getPackageName()), flags);
     }
 }

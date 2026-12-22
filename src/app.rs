@@ -8,6 +8,7 @@ use crate::platform;
 use crate::record::Recorder;
 use crate::settings::{self, Settings};
 use crate::splash;
+use crate::update::{self, State, Updater};
 use macroquad::prelude::*;
 
 const NAME: &str = "KUBIKO";
@@ -23,6 +24,10 @@ enum Modal {
     None,
     Settings,
     Language,
+    /// What this version brought.
+    News,
+    /// A newer version is out.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -162,12 +167,19 @@ pub struct App {
     fx: Rng,
     quit: bool,
     recorder: Recorder,
+    updater: Updater,
+    /// The offer to update has been answered with "later".
+    postponed: bool,
+    /// This version runs for the first time after an older one.
+    updated: bool,
 }
 
 impl App {
     pub async fn new() -> App {
         let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
-        let mut save = settings::parse(&platform::load(), &platform::locale());
+        let stored = platform::load();
+        let mut save = settings::parse(&stored, &platform::locale());
+        let updated = !stored.is_empty() && save.seen != update::VERSION;
         let in_progress = save.game.is_some();
         // A different tune greets the player at every start.
         save.settings.track = (save.settings.track + 1) % TRACKS;
@@ -201,7 +213,13 @@ impl App {
             fx: Rng(seed ^ 0x5EED),
             quit: false,
             recorder: Recorder::new(),
+            updater: Updater::new(),
+            postponed: false,
+            updated,
         };
+        if app.settings.updates {
+            app.updater.check();
+        }
         if cfg!(target_os = "android") {
             platform::set_icon(app.settings.theme);
         }
@@ -282,7 +300,8 @@ impl App {
                 self.modal = Modal::None;
                 self.save();
             }
-            (_, Modal::Language) => self.open(Modal::Settings),
+            (_, Modal::Language | Modal::News) => self.open(Modal::Settings),
+            (_, Modal::Update) => self.postpone(),
             (Screen::Play, _) => self.goto(Screen::Home),
             (Screen::Home, _) => {
                 if cfg!(target_os = "android") {
@@ -327,6 +346,12 @@ impl App {
         // A modal or a screen change swallows the press that caused it.
         let mut tap = pressed.then_some(p);
 
+        self.updater.poll(dt);
+        if self.updater.restart {
+            self.save();
+            self.quit = true;
+        }
+
         self.painter.background();
         if let Some(t) = self.splash {
             let t = t + dt;
@@ -334,6 +359,15 @@ impl App {
             self.splash = (t < splash::LENGTH && tap.is_none()).then_some(t);
             self.screen_age = 0.0;
             return;
+        }
+        // News wait for the home screen: a game is never interrupted.
+        if self.screen == Screen::Home && self.modal == Modal::None && self.screen_age > 0.5 {
+            if self.updated {
+                self.updated = false;
+                self.open(Modal::News);
+            } else if self.updater.state == State::Available && !self.postponed {
+                self.open(Modal::Update);
+            }
         }
         match self.screen {
             Screen::Home => {
@@ -353,6 +387,8 @@ impl App {
             Modal::None => {}
             Modal::Settings => self.settings_modal(tap, p),
             Modal::Language => self.language_modal(p),
+            Modal::News => self.news_modal(tap),
+            Modal::Update => self.update_modal(tap),
         }
     }
 
@@ -864,8 +900,8 @@ impl App {
         let t = self.text();
         let k = ease_out(self.modal_age / 0.25);
         self.painter.dim(0.75 * k);
-        let top = h / 2.0 - 300.0 + (1.0 - k) * 60.0;
-        self.painter.rrect(Rect::new(30.0, top, 340.0, 600.0), 26.0, self.painter.theme.panel);
+        let top = h / 2.0 - 320.0 + (1.0 - k) * 60.0;
+        self.painter.rrect(Rect::new(30.0, top, 340.0, 640.0), 26.0, self.painter.theme.panel);
         self.painter.text(t.settings, W / 2.0, top + 38.0, 28.0, self.painter.theme.text, 1.0, 300.0);
 
         if !is_mouse_button_down(MouseButton::Left) {
@@ -982,6 +1018,120 @@ impl App {
         if self.button(done, t.done, self.painter.theme.gold, age, &mut tap) {
             self.modal = Modal::None;
             self.save();
+            return;
+        }
+        // The version leads to its news, or to a newer one.
+        let row = Rect::new(60.0, top + 580.0, 280.0, 44.0);
+        let newer = self.updater.release.as_ref();
+        let (label, color) = match newer {
+            Some(r) => (format!("{} {}", t.update_out, r.version), th.gold),
+            None => (format!("{} {}  ·  {}", t.version, update::VERSION, t.whats_new), th.muted),
+        };
+        self.painter.text(&label, W / 2.0, row.y + 22.0, 16.0, color, 1.0, 270.0);
+        if tap.is_some_and(|p| row.contains(p)) {
+            let next = if newer.is_some() { Modal::Update } else { Modal::News };
+            self.audio.click(self.settings.sounds);
+            self.open(next);
+        }
+    }
+
+    /// A dialog with a title, a version and notes; `extra` is the room below
+    /// them. Returns the top of that room.
+    fn notes_panel(&self, title: &str, version: &str, notes: &[String], extra: f32) -> f32 {
+        const LINE: f32 = 23.0;
+        const MOST: usize = 14;
+        let th = self.painter.theme;
+        let k = ease_out(self.modal_age / 0.25);
+        self.painter.dim(0.75 * k);
+        let mut lines: Vec<(bool, String)> = Vec::new();
+        for note in notes {
+            let wrapped = self.painter.wrap(note, 17.0, 262.0);
+            lines.extend(wrapped.into_iter().enumerate().map(|(i, l)| (i == 0, l)));
+        }
+        lines.truncate(MOST);
+        let gaps = lines.iter().filter(|l| l.0).count() as f32 * 8.0;
+        let body = lines.len() as f32 * LINE + gaps;
+        let height = 112.0 + body + extra;
+        let top = (self.painter.view.h - height) / 2.0 + (1.0 - k) * 60.0;
+        self.painter.rrect(Rect::new(30.0, top, 340.0, height), 26.0, th.panel);
+        self.painter.text(title, W / 2.0, top + 38.0, 26.0, th.text, 1.0, 300.0);
+        self.painter.text(version, W / 2.0, top + 72.0, 19.0, th.gold, 1.0, 300.0);
+        let mut y = top + 100.0;
+        let mut bullet = 0;
+        for (first, line) in &lines {
+            if *first {
+                y += 8.0;
+                // Little blocks of the theme for bullets.
+                self.painter.tile(59.0, y + 9.0, 13.0, th.blocks[bullet % 6], 0.0);
+                bullet += 1;
+            }
+            self.painter.text_left(line, 74.0, y + 9.0, 17.0, th.text, 270.0);
+            y += LINE;
+        }
+        top + 112.0 + body
+    }
+
+    fn news_modal(&mut self, tap: Option<Vec2>) {
+        let mut tap = tap.filter(|_| self.modal_age > 0.0);
+        let t = self.text();
+        let notes = update::in_language(&update::own_notes(), t.code);
+        let version = format!("{} {}", t.version, update::VERSION);
+        let asks = platform::CAN_UPDATE;
+        let y = self.notes_panel(t.whats_new, &version, &notes, if asks { 156.0 } else { 88.0 });
+        let (th, age) = (self.painter.theme, self.modal_age);
+        if asks {
+            let on = self.settings.updates;
+            let label = format!("{}: {}", t.look_for_updates, if on { t.on } else { t.off });
+            let color = if on { th.accent } else { th.well };
+            if self.button(Rect::new(60.0, y + 10.0, 280.0, 50.0), &label, color, age, &mut tap) {
+                self.settings.updates = !on;
+                self.buzz(10);
+                self.save();
+                if !on {
+                    self.updater.check();
+                }
+            }
+        }
+        let done = Rect::new(60.0, y + if asks { 78.0 } else { 10.0 }, 280.0, 54.0);
+        if self.button(done, t.done, th.gold, age, &mut tap) {
+            self.modal = Modal::None;
+        }
+    }
+
+    fn postpone(&mut self) {
+        self.updater.cancel();
+        self.postponed = true;
+        self.modal = Modal::None;
+    }
+
+    fn update_modal(&mut self, tap: Option<Vec2>) {
+        let mut tap = tap.filter(|_| self.modal_age > 0.0);
+        let t = self.text();
+        let Some(release) = &self.updater.release else {
+            self.modal = Modal::None;
+            return;
+        };
+        let notes = update::in_language(&release.notes, t.code);
+        let version = format!("{}  >  {}", update::VERSION, release.version);
+        let y = self.notes_panel(t.update_out, &version, &notes, 116.0);
+        let (th, age) = (self.painter.theme, self.modal_age);
+        let state = self.updater.state;
+        if matches!(state, State::Loading | State::Installing) {
+            self.painter.text(t.loading, W / 2.0, y + 6.0, 16.0, th.muted, 1.0, 280.0);
+            self.painter.rrect(Rect::new(60.0, y + 20.0, 280.0, 10.0), 5.0, th.well);
+            let done = (280.0 * self.updater.progress()).max(10.0);
+            self.painter.rrect(Rect::new(60.0, y + 20.0, done, 10.0), 5.0, th.accent);
+        } else if state == State::Failed {
+            self.painter.text(t.update_failed, W / 2.0, y + 14.0, 16.0, th.gold, 1.0, 280.0);
+        }
+        if self.button(Rect::new(60.0, y + 40.0, 124.0, 54.0), t.later, th.well, age, &mut tap) {
+            self.postpone();
+            return;
+        }
+        let ready = matches!(state, State::Available | State::Failed);
+        let color = if ready { th.gold } else { th.well };
+        if self.button(Rect::new(196.0, y + 40.0, 144.0, 54.0), t.update, color, age, &mut tap) && ready {
+            self.updater.install();
         }
     }
 
