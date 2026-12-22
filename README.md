@@ -70,4 +70,4 @@ cargo test --release
 
 ## Иконка
 
-Все иконки создаются скриптом `python tools/make_icon.py`.
+Все иконки создаются скриптом `python tools/make_icon.py` (нужен Pillow).

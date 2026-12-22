@@ -1,69 +1,113 @@
 """Regenerates every icon from one description: python tools/make_icon.py
-Set WINDRES=/path/to/llvm-windres to also rebuild the Windows resource object."""
-import os, pathlib, struct, subprocess, zlib
+Needs Pillow. Set WINDRES=/path/to/llvm-windres to also rebuild the Windows
+resource object."""
+import io, math, os, pathlib, struct, subprocess
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TOP, BOTTOM = (0x22, 0x1D, 0x45), (0x0F, 0x0C, 0x22)
-GREEN, YELLOW, RED, BLUE = (0x35, 0xD0, 0x5C), (0xFF, 0xD0, 0x2E), (0xFF, 0x45, 0x55), (0x2F, 0x8F, 0xFF)
-# The game in one picture, on a 108-unit canvas: a block drops into the last
-# free slot of a row. Every block has its own solid color.
-# (x, y, width, height, radius, color, opacity)
-ITEMS = [
-    (25.5, 45.5, 17, 17, 4.5, BLUE, 1),
-    (25.5, 65.5, 17, 17, 4.5, GREEN, 1),
-    (45.5, 65.5, 17, 17, 4.5, YELLOW, 1),
-    (65.5, 38, 17, 17, 4.5, RED, 1),  # the falling block
-]
-FIT = 0.84  # keeps the corners inside round launcher masks
+# The game in one picture: a piece hovers over the very gap it fits.
+# Blocks and colors are those of the Night theme in src/draw.rs; the start
+# animation in src/splash.rs shows the same layout.
+WELL, CELL = '#0E0C20', '#1C1837'
+BLOCKS = {'v': '#8C85FF', 'c': '#4FC2FA'}
+PIECE = '#FF6B82'
+BOARD = ['vv.c', 'v..c', 'v.cc', 'vvcc']
+GAP = [(2, 0), (1, 1), (2, 1), (1, 2)]
+LIFT, SCALE = 0.36, 1.1  # how far off its place the piece hovers, and its size
+UNIT = 256  # pixels per cell while drawing
 
 
-def fitted():
-    for x, y, w, h, r, c, a in ITEMS:
-        yield 54 + (x - 54) * FIT, 54 + (y - 54) * FIT, w * FIT, h * FIT, r * FIT, c, a
+def make_block(size=UNIT):
+    """Shade and outline of a block: the formula of `tile_texture` in src/draw.rs."""
+    def sdf(x, y, half, r):
+        dx, dy = abs(x) - (half - r), abs(y) - (half - r)
+        return math.hypot(max(dx, 0), max(dy, 0)) + min(max(dx, dy), 0) - r
+    shade, shape = Image.new('L', (size, size)), Image.new('L', (size, size))
+    for py in range(size):
+        for px in range(size):
+            x, y = ((p + 0.5) * 128 / size - 64 for p in (px, py))
+            v = 0.74
+            if sdf(x, y + 5, 54, 20) < 0:
+                v = 0.93 - 0.05 * y / 64
+            if max(sdf(x, y + 36, 40, 40), y + 26) < 0:
+                v = 1
+            if y > 50:
+                v = 0.62
+            shade.putpixel((px, py), int(v * 255))
+            shape.putpixel((px, py), int(min(max(0.5 - sdf(x, y, 63, 26), 0), 1) * 255))
+    return Image.merge('RGB', (shade,) * 3), shape
 
 
-def inside(x, y, left, top, w, h, r):
-    dx = max(left + r - x, 0, x - (left + w - r))
-    dy = max(top + r - y, 0, y - (top + h - r))
-    return dx * dx + dy * dy <= r * r
+SHADE, SHAPE = make_block()
+
+
+def put(image, x, y, size, color):
+    """A block centered at (x, y), in cells."""
+    block = ImageChops.multiply(SHADE, Image.new('RGB', SHADE.size, color))
+    block.putalpha(SHAPE)
+    px = round(size * UNIT)
+    block = block.resize((px, px), Image.LANCZOS)
+    image.alpha_composite(block, (round(x * UNIT - px / 2), round(y * UNIT - px / 2)))
+
+
+def board(margin=0):
+    """The board, optionally continued by whole cells beyond the picture."""
+    n = 4 + 2 * margin
+    image = Image.new('RGBA', (n * UNIT, n * UNIT), WELL)
+    draw = ImageDraw.Draw(image)
+    for y in range(n):
+        for x in range(n):
+            c = BOARD[min(max(y - margin, 0), 3)][min(max(x - margin, 0), 3)]
+            if c == '.':
+                edge = 0.03 * UNIT
+                draw.rounded_rectangle([x * UNIT + edge, y * UNIT + edge, (x + 1) * UNIT - edge, (y + 1) * UNIT - edge],
+                                       0.19 * UNIT, fill=CELL)
+            else:
+                put(image, x + 0.5, y + 0.5, 0.95, BLOCKS[c])
+    return image
+
+
+def piece(margin=0):
+    """The hovering piece with its shadow on a transparent picture."""
+    n = 4 + 2 * margin
+    spots = [(margin + 2 + LIFT + (x - 1.5) * SCALE, margin + 1.5 + LIFT + (y - 1) * SCALE) for x, y in GAP]
+    shadow = Image.new('L', (n * UNIT, n * UNIT))
+    draw = ImageDraw.Draw(shadow)
+    half = SCALE / 2 - 0.02
+    for x, y in spots:
+        draw.rounded_rectangle([(x - half) * UNIT, (y - half + 0.16) * UNIT, (x + half) * UNIT, (y + half + 0.12) * UNIT],
+                               0.22 * UNIT, fill=235)
+    image = Image.new('RGBA', shadow.size, WELL)
+    image.putalpha(shadow.filter(ImageFilter.GaussianBlur(0.09 * UNIT)))
+    for x, y in spots:
+        put(image, x, y, 0.97 * SCALE, PIECE)
+    return image
+
+
+def desktop():
+    image = board()
+    image.alpha_composite(piece())
+    corners = Image.new('L', image.size)
+    ImageDraw.Draw(corners).rounded_rectangle([0, 0, image.width - 1, image.height - 1], 0.225 * image.width, fill=255)
+    image.putalpha(corners)
+    return image
+
+
+ICON = desktop()
 
 
 def render(n):
-    """RGBA pixels of the desktop icon: the middle 80 units on a rounded square."""
-    rows, k = [], 4
-    for py in range(n):
-        row = bytearray()
-        for px in range(n):
-            acc, hits = [0, 0, 0], 0
-            for sy in range(k):
-                for sx in range(k):
-                    x = 14 + 80 * (px + (sx + 0.5) / k) / n
-                    y = 14 + 80 * (py + (sy + 0.5) / k) / n
-                    if not inside(x, y, 14, 14, 80, 80, 18):
-                        continue
-                    t = (y - 14) / 80
-                    color = [a + (b - a) * t for a, b in zip(TOP, BOTTOM)]
-                    for left, top, w, h, r, c, a in fitted():
-                        if inside(x, y, left, top, w, h, r):
-                            color = [old + (new - old) * a for old, new in zip(color, c)]
-                    acc = [a + b for a, b in zip(acc, color)]
-                    hits += 1
-            row += bytes(round(a / hits) if hits else 0 for a in acc)
-            row.append(round(255 * hits / (k * k)))
-        rows.append(bytes(row))
-    return rows
+    return ICON.resize((n, n), Image.LANCZOS)
 
 
-def png(rows):
-    def chunk(tag, data):
-        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data))
-    n = len(rows)
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', n, n, 8, 6, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(b''.join(b'\0' + r for r in rows), 9)) + chunk(b'IEND', b''))
+def encoded(image, kind, **options):
+    data = io.BytesIO()
+    image.save(data, kind, **options)
+    return data.getvalue()
 
 
 def ico(sizes):
-    images = [png(render(n)) for n in sizes]
+    images = [encoded(render(n), 'PNG', optimize=True) for n in sizes]
     head, offset = struct.pack('<HHH', 0, 1, len(sizes)), 6 + 16 * len(sizes)
     for n, data in zip(sizes, images):
         head += struct.pack('<BBBBHHII', n % 256, n % 256, 0, 0, 1, 32, len(data), offset)
@@ -77,29 +121,17 @@ def write(path, data):
     path.write_bytes(data.encode() if isinstance(data, str) else data)
 
 
-hexa = lambda c: '#%02X%02X%02X' % c
 for n in (16, 32, 64):  # window and taskbar icon
-    write(f'assets/icon/{n}.rgba', b''.join(render(n)))
-write('assets/icon/preview.png', png(render(256)))
+    write(f'assets/icon/{n}.rgba', render(n).tobytes())
+write('assets/icon/preview.png', encoded(render(256), 'PNG', optimize=True))
 write('windows/kubiko.ico', ico([16, 24, 32, 48, 64, 128, 256]))
 write('windows/kubiko.rc', '1 ICON "kubiko.ico"\n')
 if os.environ.get('WINDRES'):
     subprocess.run([os.environ['WINDRES'], '--target=pe-x86-64', 'kubiko.rc', '-O', 'coff', '-o', 'icon.o'],
                    cwd=ROOT / 'windows', check=True)
 
-def rounded(x, y, w, h, r):
-    return (f'M{x + r:.2f},{y:.2f}h{w - 2 * r:.2f}a{r:.2f},{r:.2f} 0 0 1 {r:.2f},{r:.2f}'
-            f'v{h - 2 * r:.2f}a{r:.2f},{r:.2f} 0 0 1 {-r:.2f},{r:.2f}h{2 * r - w:.2f}'
-            f'a{r:.2f},{r:.2f} 0 0 1 {-r:.2f},{-r:.2f}v{2 * r - h:.2f}a{r:.2f},{r:.2f} 0 0 1 {r:.2f},{-r:.2f}z')
-
-
-paths = ''.join(
-    f'    <path android:fillColor="{hexa(c)}" android:fillAlpha="{a}" android:pathData="{rounded(x, y, w, h, r)}" />\n'
-    for x, y, w, h, r, c, a in fitted())
-write('android/res/drawable/icon_foreground.xml',
-      '<?xml version="1.0" encoding="utf-8"?>\n<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
-      '    android:width="108dp" android:height="108dp"\n'
-      '    android:viewportWidth="108" android:viewportHeight="108">\n' + paths + '</vector>\n')
-write('android/res/drawable/icon_background.xml',
-      '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android">\n'
-      f'    <gradient android:angle="270" android:startColor="{hexa(TOP)}" android:endColor="{hexa(BOTTOM)}" />\n</shape>\n')
+# Android shows the middle 72 of 108 units, cut to the launcher's shape: with
+# one extra cell on each side that is exactly the desktop picture.
+for name, image in (('background', board(1).convert('RGB')), ('foreground', piece(1))):
+    write(f'android/res/drawable-nodpi/icon_{name}.webp',
+          encoded(image.resize((432, 432), Image.LANCZOS), 'WEBP', quality=92, method=6))
