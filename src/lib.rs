@@ -4,6 +4,7 @@ mod draw;
 pub mod game;
 mod i18n;
 mod platform;
+mod record;
 mod settings;
 mod splash;
 

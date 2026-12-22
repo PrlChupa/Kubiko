@@ -5,6 +5,7 @@ use crate::draw::{alpha, Painter, View, MIN_H, THEMES, W};
 use crate::game::{Game, Move, Piece, Rng, N};
 use crate::i18n::{Text, LANGS};
 use crate::platform;
+use crate::record::Recorder;
 use crate::settings::{self, Settings};
 use crate::splash;
 use macroquad::prelude::*;
@@ -160,6 +161,7 @@ pub struct App {
     shake: f32,
     fx: Rng,
     quit: bool,
+    recorder: Recorder,
 }
 
 impl App {
@@ -169,7 +171,7 @@ impl App {
         let in_progress = save.game.is_some();
         // A different tune greets the player at every start.
         save.settings.track = (save.settings.track + 1) % TRACKS;
-        let app = App {
+        let mut app = App {
             painter: Painter::new(),
             audio: Audio::new(save.settings.music, save.settings.track).await,
             game: save.game.unwrap_or_else(|| Game::new(seed)),
@@ -198,7 +200,9 @@ impl App {
             shake: 0.0,
             fx: Rng(seed ^ 0x5EED),
             quit: false,
+            recorder: Recorder::new(),
         };
+        app.recorder.log("open", env!("CARGO_PKG_VERSION"), &app.game);
         app.save();
         app
     }
@@ -262,6 +266,7 @@ impl App {
             self.game = Game::new(seed);
         }
         self.in_progress = true;
+        self.recorder.log(if fresh { "new" } else { "resume" }, "", &self.game);
         self.shown_score = self.game.score as f32;
         self.deal_age = 0.0;
         self.clear_effects();
@@ -291,6 +296,10 @@ impl App {
     pub fn frame(&mut self) {
         // Long stalls (app in background) must not teleport animations.
         let dt = get_frame_time().min(0.05);
+        if get_frame_time() > 0.05 && self.age > 1.0 {
+            let ms = format!("{:.0}", get_frame_time() * 1000.0);
+            self.recorder.log("slow", &ms, &self.game);
+        }
         self.painter.view = View::current();
         self.painter.theme = &THEMES[self.settings.theme];
         self.age += dt;
@@ -482,10 +491,22 @@ impl App {
             let Some(drag) = self.drag.take() else { return };
             let Some(piece) = self.game.tray[drag.slot] else { return };
             let (center, cell) = self.drag_target(piece, p, &l);
-            match cell.and_then(|(x, y)| self.game.place(drag.slot, x, y)) {
-                Some(mv) => self.on_move(mv, &l),
-                None => self.returning = Some(Return { slot: drag.slot, from: center, t: 0.0 }),
+            self.drop_piece(drag.slot, cell, center, &l);
+        }
+    }
+
+    fn drop_piece(&mut self, slot: usize, cell: Option<(usize, usize)>, from: Vec2, l: &Layout) {
+        match cell {
+            Some((x, y)) => self.recorder.log("move", &format!("{slot},{x},{y}"), &self.game),
+            None => {
+                // Where it was let go, in cells from the board's corner.
+                let at = (from - vec2(l.board.x, l.board.y)) / l.cell;
+                self.recorder.log("miss", &format!("{slot},{:.1},{:.1}", at.x, at.y), &self.game);
             }
+        }
+        match cell.and_then(|(x, y)| self.game.place(slot, x, y)) {
+            Some(mv) => self.on_move(mv, l),
+            None => self.returning = Some(Return { slot, from, t: 0.0 }),
         }
     }
 
