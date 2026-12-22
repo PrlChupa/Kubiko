@@ -4,17 +4,15 @@ import os, pathlib, struct, subprocess, zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TOP, BOTTOM = (0x22, 0x1D, 0x45), (0x0F, 0x0C, 0x22)
-MINT, GOLD, IRIS, WHITE = (0x3A, 0xDB, 0xBC), (0xFF, 0xCB, 0x5E), (0x7C, 0x74, 0xF0), (255, 255, 255)
+GREEN, YELLOW, RED, BLUE = (0x35, 0xD0, 0x5C), (0xFF, 0xD0, 0x2E), (0xFF, 0x45, 0x55), (0x2F, 0x8F, 0xFF)
 # The game in one picture, on a 108-unit canvas: a block drops into the last
-# free slot of a row. (x, y, width, height, radius, color, opacity)
+# free slot of a row. Every block has its own solid color.
+# (x, y, width, height, radius, color, opacity)
 ITEMS = [
-    (25.5, 45.5, 17, 17, 4.5, IRIS, 1),
-    (25.5, 65.5, 17, 17, 4.5, MINT, 1),
-    (45.5, 65.5, 17, 17, 4.5, MINT, 1),
-    (65.5, 65.5, 17, 17, 4.5, WHITE, 0.14),  # the empty slot
-    (65.5, 38, 17, 17, 4.5, GOLD, 1),        # the falling block
-    (68.5, 27, 3, 8, 1.5, GOLD, 0.55),       # its trail
-    (76.5, 24, 3, 11, 1.5, GOLD, 0.55),
+    (25.5, 45.5, 17, 17, 4.5, BLUE, 1),
+    (25.5, 65.5, 17, 17, 4.5, GREEN, 1),
+    (45.5, 65.5, 17, 17, 4.5, YELLOW, 1),
+    (65.5, 38, 17, 17, 4.5, RED, 1),  # the falling block
 ]
 FIT = 0.84  # keeps the corners inside round launcher masks
 

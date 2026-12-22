@@ -54,6 +54,24 @@ struct Burst {
     t: f32,
 }
 
+/// An expanding circle, for combos.
+struct Ring {
+    pos: Vec2,
+    color: Color,
+    t: f32,
+}
+
+/// How spectacular a combo is: 0 (none) to 4.
+fn tier(combo: u32) -> usize {
+    match combo {
+        0 | 1 => 0,
+        2..=3 => 1,
+        4..=6 => 2,
+        7..=11 => 3,
+        _ => 4,
+    }
+}
+
 struct Particle {
     pos: Vec2,
     vel: Vec2,
@@ -136,6 +154,9 @@ pub struct App {
     bursts: Vec<Burst>,
     particles: Vec<Particle>,
     floaters: Vec<Floater>,
+    rings: Vec<Ring>,
+    /// Brightness of the whole-screen flash and its color.
+    flash: (f32, Color),
     shake: f32,
     fx: Rng,
     quit: bool,
@@ -172,6 +193,8 @@ impl App {
             bursts: Vec::new(),
             particles: Vec::new(),
             floaters: Vec::new(),
+            rings: Vec::new(),
+            flash: (0.0, WHITE),
             shake: 0.0,
             fx: Rng(seed ^ 0x5EED),
             quit: false,
@@ -227,6 +250,8 @@ impl App {
         self.bursts.clear();
         self.particles.clear();
         self.floaters.clear();
+        self.rings.clear();
+        self.flash.0 = 0.0;
         self.returning = None;
         self.shake = 0.0;
     }
@@ -497,13 +522,26 @@ impl App {
             let mid = vec2(W / 2.0, l.board.y + l.board.h / 2.0);
             let t = self.text();
             if mv.combo > 1 {
+                let level = tier(mv.combo);
+                let color = self.tier_color(level);
                 self.floaters.push(Floater {
                     text: format!("{} x{}", t.combo, mv.combo),
                     pos: mid,
-                    size: 44.0,
-                    color: self.painter.theme.gold,
+                    size: 38.0 + 6.0 * level as f32,
+                    color,
                     t: 0.0,
                 });
+                // Each level adds something on top of the ones below.
+                for i in 0..level {
+                    self.rings.push(Ring { pos: mid, color, t: -0.09 * i as f32 });
+                }
+                if level >= 2 {
+                    self.flash = (0.12 + 0.04 * level as f32, color);
+                }
+                if level >= 3 {
+                    self.confetti(30 * (level - 2));
+                }
+                self.shake = (self.shake + 1.5 * level as f32).min(14.0);
             }
             if mv.perfect {
                 self.floaters.push(Floater {
@@ -523,6 +561,35 @@ impl App {
         self.save();
     }
 
+    fn tier_color(&self, level: usize) -> Color {
+        let th = self.painter.theme;
+        match level {
+            0 | 1 => th.gold,
+            2 => th.accent,
+            3 => th.blocks[5],
+            // The top level cycles through every block color.
+            _ => th.blocks[(self.age * 8.0) as usize % 6],
+        }
+    }
+
+    fn confetti(&mut self, count: usize) {
+        for _ in 0..count {
+            if self.particles.len() >= 600 {
+                break;
+            }
+            let x = self.fx.below(W as u32) as f32;
+            let color = self.painter.theme.blocks[self.fx.below(6) as usize];
+            self.particles.push(Particle {
+                pos: vec2(x, -(self.fx.below(200) as f32)),
+                vel: vec2(self.fx.below(80) as f32 - 40.0, 40.0 + self.fx.below(160) as f32),
+                color,
+                life: 1.4 + self.fx.below(60) as f32 / 100.0,
+                size: 7.0 + self.fx.below(7) as f32,
+                spin: x,
+            });
+        }
+    }
+
     fn update_effects(&mut self, dt: f32) {
         let l = Layout::new(self.painter.view.h);
         for p in &mut self.pops {
@@ -540,8 +607,8 @@ impl App {
         }
         self.bursts.retain(|b| b.t < 0.28);
         for ((x, y), color) in born {
-            for _ in 0..3 {
-                if self.particles.len() >= 400 {
+            for _ in 0..3 + tier(self.game.combo) {
+                if self.particles.len() >= 600 {
                     break;
                 }
                 let a = self.fx.below(628) as f32 / 100.0;
@@ -567,6 +634,11 @@ impl App {
             f.t += dt;
         }
         self.floaters.retain(|f| f.t < 1.1);
+        for r in &mut self.rings {
+            r.t += dt;
+        }
+        self.rings.retain(|r| r.t < 0.55);
+        self.flash.0 *= (-7.0 * dt).exp();
         if let Some(r) = &mut self.returning {
             r.t += dt / 0.18;
             if r.t >= 1.0 {
@@ -621,6 +693,16 @@ impl App {
             l.board.y += (self.age * 57.0).cos() * self.shake;
         }
         let b = l.board;
+        let level = tier(self.game.combo);
+        if level > 0 {
+            let color = self.tier_color(level);
+            let pulse = 0.75 + 0.25 * (self.age * (3.0 + level as f32 * 2.0)).sin();
+            for i in 1..=level {
+                let d = 10.0 + 4.0 * i as f32;
+                let r = Rect::new(b.x - d, b.y - d, b.w + 2.0 * d, b.h + 2.0 * d);
+                pa.rrect(r, 14.0 + d, alpha(color, 0.16 * pulse));
+            }
+        }
         pa.rrect(Rect::new(b.x - 10.0, b.y - 10.0, b.w + 20.0, b.h + 20.0), 18.0, self.painter.theme.panel);
         pa.rrect(Rect::new(b.x - 4.0, b.y - 4.0, b.w + 8.0, b.h + 8.0), 12.0, self.painter.theme.well);
 
@@ -716,6 +798,21 @@ impl App {
             let e = ease_out(lift);
             let pos = l.slot_center(slot).lerp(center, e);
             self.piece(piece, pos, small + (l.cell - small) * e, self.painter.theme.blocks[piece.color as usize - 1]);
+        }
+        for r in self.rings.iter().filter(|r| r.t >= 0.0) {
+            let k = r.t / 0.55;
+            let radius = 30.0 + 230.0 * ease_out(k);
+            const SEGMENTS: usize = 48;
+            let at = |i: usize| {
+                let a = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                r.pos + vec2(a.cos(), a.sin()) * radius
+            };
+            for i in 0..SEGMENTS {
+                pa.line(at(i), at(i + 1), 9.0 * (1.0 - k), alpha(r.color, 1.0 - k));
+            }
+        }
+        if self.flash.0 > 0.01 {
+            pa.wash(alpha(self.flash.1, self.flash.0));
         }
         for f in &self.floaters {
             if f.t < 0.0 {

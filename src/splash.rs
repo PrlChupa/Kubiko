@@ -24,19 +24,15 @@ pub fn draw(p: &Painter, t: f32) {
         let k = ((t - delay) / 0.28).clamp(0.0, 1.0) - 1.0;
         1.0 + 2.7 * k * k * k + 1.7 * k * k
     };
-    let mint = hex(0x3ADBBC);
-    let gold = hex(0xFFCB5E);
+    square(25.5, 65.5, pop(0.05), hex(0x35D05C));
+    square(45.5, 65.5, pop(0.12), hex(0xFFD02E));
+    square(25.5, 45.5, pop(0.2), hex(0x2F8FFF));
 
-    square(65.5, 65.5, pop(0.0), alpha(WHITE, 0.12));
-    square(25.5, 65.5, pop(0.05), mint);
-    square(45.5, 65.5, pop(0.12), mint);
-    square(25.5, 45.5, pop(0.2), hex(0x7C74F0));
-
-    // The gold block falls into the empty slot, then the row lights up.
+    // The red block falls into the free slot, then the row lights up.
     let fall = ((t - 0.4) / 0.35).clamp(0.0, 1.0);
     let y = 38.0 + 27.5 * fall * fall;
     if t > 0.25 {
-        square(65.5, y, pop(0.25), gold);
+        square(65.5, y, pop(0.25), hex(0xFF4555));
     }
     let flash = ((t - 0.75) / 0.35).clamp(0.0, 1.0);
     if flash > 0.0 && flash < 1.0 {

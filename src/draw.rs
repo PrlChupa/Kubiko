@@ -215,6 +215,11 @@ impl Painter {
         });
     }
 
+    /// Tint the whole screen.
+    pub fn wash(&self, color: Color) {
+        draw_rectangle(0.0, 0.0, screen_width(), screen_height(), color);
+    }
+
     pub fn dim(&self, a: f32) {
         draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.02, 0.01, 0.06, a));
     }
