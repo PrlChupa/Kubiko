@@ -29,6 +29,18 @@ mod imp {
         }
     }
 
+    /// The launcher icon follows once the game leaves the screen.
+    pub fn set_icon(theme: usize) {
+        unsafe {
+            let env = attach_jni_env();
+            call_void_method!(env, ACTIVITY, "setIcon", "(I)V", theme as i32);
+        }
+    }
+
+    pub fn startup_icon() -> Option<macroquad::miniquad::conf::Icon> {
+        None
+    }
+
     pub fn data_dir() -> Option<std::path::PathBuf> {
         Some(string("dataDir").into())
     }
@@ -40,9 +52,80 @@ mod imp {
 
 #[cfg(not(target_os = "android"))]
 mod imp {
+    use macroquad::miniquad::conf::Icon;
+
     pub fn vibrate(_ms: u32) {}
 
     pub fn to_background() {}
+
+    /// Window icons for every theme, `THEMES` order: 16, 32 and 64 pixels.
+    macro_rules! icons {
+        ($($n:literal)*) => { [$(Icon {
+            small: *include_bytes!(concat!("../assets/icon/", $n, "/16.rgba")),
+            medium: *include_bytes!(concat!("../assets/icon/", $n, "/32.rgba")),
+            big: *include_bytes!(concat!("../assets/icon/", $n, "/64.rgba")),
+        }),*] };
+    }
+    static ICONS: [Icon; crate::draw::THEMES.len()] = icons!(0 1 2 3 4 5);
+
+    /// The window opens with the icon of the saved theme.
+    pub fn startup_icon() -> Option<Icon> {
+        let theme = crate::settings::parse(&super::load(), "").settings.theme;
+        Some(ICONS[theme].clone())
+    }
+
+    #[cfg(not(windows))]
+    pub fn set_icon(_theme: usize) {}
+
+    /// Changes the icon of the open window and its taskbar button.
+    #[cfg(windows)]
+    pub fn set_icon(theme: usize) {
+        use std::ffi::c_void;
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetActiveWindow() -> *mut c_void;
+            fn GetSystemMetrics(index: i32) -> i32;
+            fn CreateIconFromResourceEx(bits: *const u8, size: u32, icon: i32, version: u32, w: i32, h: i32, flags: u32) -> *mut c_void;
+            fn SendMessageW(window: *mut c_void, message: u32, w: usize, l: isize) -> isize;
+        }
+        const WM_SETICON: u32 = 0x80;
+        const SM_CXICON: i32 = 11;
+        const SM_CXSMICON: i32 = 49;
+        let icon = &ICONS[theme];
+        unsafe {
+            let window = GetActiveWindow();
+            if window.is_null() {
+                return;
+            }
+            for (kind, metric) in [(0, SM_CXSMICON), (1, SM_CXICON)] {
+                let (side, pixels): (usize, &[u8]) = match GetSystemMetrics(metric) {
+                    ..=16 => (16, &icon.small),
+                    17..=32 => (32, &icon.medium),
+                    _ => (64, &icon.big),
+                };
+                let bits = icon_resource(side, pixels);
+                let side = side as i32;
+                let handle = CreateIconFromResourceEx(bits.as_ptr(), bits.len() as u32, 1, 0x30000, side, side, 0);
+                if !handle.is_null() {
+                    SendMessageW(window, WM_SETICON, kind, handle as isize);
+                }
+            }
+        }
+    }
+
+    /// An icon as Windows stores it: header, BGRA rows bottom-up, empty mask.
+    #[cfg(windows)]
+    fn icon_resource(side: usize, rgba: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for v in [40, side as u32, 2 * side as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+            out.extend(v.to_le_bytes());
+        }
+        for row in rgba.chunks(side * 4).rev() {
+            out.extend(row.chunks(4).flat_map(|p| [p[2], p[1], p[0], p[3]]));
+        }
+        out.resize(out.len() + side.div_ceil(32) * 4 * side, 0);
+        out
+    }
 
     pub fn data_dir() -> Option<std::path::PathBuf> {
         let base = std::env::var_os("APPDATA")
@@ -70,7 +153,7 @@ mod imp {
     }
 }
 
-pub use imp::{locale, to_background, vibrate};
+pub use imp::{locale, set_icon, startup_icon, to_background, vibrate};
 
 fn save_path() -> Option<PathBuf> {
     imp::data_dir().map(|d| d.join("save.txt"))

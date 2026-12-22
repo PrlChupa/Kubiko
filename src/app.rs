@@ -202,6 +202,9 @@ impl App {
             quit: false,
             recorder: Recorder::new(),
         };
+        if cfg!(target_os = "android") {
+            platform::set_icon(app.settings.theme);
+        }
         app.recorder.log("open", env!("CARGO_PKG_VERSION"), &app.game);
         app.save();
         app
@@ -958,6 +961,7 @@ impl App {
                 tap = None;
                 self.settings.theme = i;
                 self.painter.theme = theme;
+                platform::set_icon(i);
                 self.audio.click(self.settings.sounds);
                 self.buzz(10);
                 self.save();

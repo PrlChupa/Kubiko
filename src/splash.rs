@@ -1,7 +1,7 @@
 //! The short start animation: the icon comes together as its last piece drops in.
 //! The layout mirrors `BOARD` and `GAP` in tools/make_icon.py.
 
-use crate::draw::{alpha, hex, Painter, W};
+use crate::draw::{alpha, Painter, W};
 use macroquad::prelude::*;
 
 pub const LENGTH: f32 = 1.5;
@@ -12,6 +12,7 @@ const GAP: [(f32, f32); 4] = [(2.0, 0.0), (1.0, 1.0), (2.0, 1.0), (1.0, 2.0)];
 
 pub fn draw(p: &Painter, t: f32) {
     let h = p.view.h;
+    let [left, right, piece] = p.theme.icon;
     let at = |x: f32, y: f32| vec2(W / 2.0 + (x - 2.0) * CELL, h * 0.42 + (y - 2.0) * CELL);
     let block = |x: f32, y: f32, scale: f32, color: Color| {
         let c = at(x + 0.5, y + 0.5);
@@ -26,12 +27,12 @@ pub fn draw(p: &Painter, t: f32) {
     let shown = (t / 0.2).clamp(0.0, 1.0);
     let c = at(0.0, 0.0);
     let (edge, side) = (6.0, 4.0 * CELL);
-    p.rrect(Rect::new(c.x - edge, c.y - edge, side + 2.0 * edge, side + 2.0 * edge), 16.0, alpha(hex(0x0E0C20), shown));
+    p.rrect(Rect::new(c.x - edge, c.y - edge, side + 2.0 * edge, side + 2.0 * edge), 16.0, alpha(p.theme.well, shown));
     for (y, row) in BOARD.iter().enumerate() {
         for (x, c) in row.bytes().enumerate() {
             let color = match c {
-                b'v' => hex(0x8C85FF),
-                b'c' => hex(0x4FC2FA),
+                b'v' => left,
+                b'c' => right,
                 _ => continue,
             };
             block(x as f32, y as f32, pop(0.03 * (x + y) as f32), color);
@@ -42,7 +43,7 @@ pub fn draw(p: &Painter, t: f32) {
     let fall = ((t - 0.5) / 0.22).clamp(0.0, 1.0);
     let lift = 0.36 * (1.0 - fall * fall);
     for (x, y) in GAP {
-        block(x + lift, y + lift, pop(0.25) * (1.0 + lift * 0.28), hex(0xFF6B82));
+        block(x + lift, y + lift, pop(0.25) * (1.0 + lift * 0.28), piece);
     }
     let flash = ((t - 0.72) / 0.35).clamp(0.0, 1.0);
     if flash > 0.0 && flash < 1.0 {

@@ -1,5 +1,6 @@
 // Based on java/MainActivity.java from miniquad 0.4.11 (MIT OR Apache-2.0),
-// https://github.com/not-fl3/miniquad. Kubiko adds the methods at the end of MainActivity.
+// https://github.com/not-fl3/miniquad. Kubiko renames MainActivity
+// (that name is an alias now, see the manifest) and adds the methods at its end.
 package io.github.prlchupa.kubiko;
 
 import javax.microedition.khronos.egl.EGLConfig;
@@ -24,8 +25,10 @@ import android.view.MotionEvent;
 import android.view.KeyEvent;
 import android.view.inputmethod.InputMethodManager;
 
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -201,7 +204,7 @@ class ResizingLayout
     implements
         View.OnApplyWindowInsetsListener {
 
-    public ResizingLayout(MainActivity activity){
+    public ResizingLayout(GameActivity activity){
         super(activity);
         // When viewing in landscape mode with keyboard shown, there are
         // gaps on both sides so we fill the negative space with black.
@@ -247,7 +250,7 @@ class ResizingLayout
     }
 }
 
-public class MainActivity extends Activity {
+public class GameActivity extends Activity {
 
     private QuadSurface view;
 
@@ -291,6 +294,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        applyIcon();
     }
 
     @Override
@@ -407,5 +411,51 @@ public class MainActivity extends Activity {
 
     public String localeCode() {
         return Locale.getDefault().toString();
+    }
+
+    /** Launcher entries by theme; the manifest gives each its icon. */
+    private static final String[] ICONS =
+        {".MainActivity", ".Icon1", ".Icon2", ".Icon3", ".Icon4", ".Icon5"};
+    private volatile int icon = -1;
+
+    /** Remembers the theme's icon; the system start screen changes at once. */
+    public void setIcon(final int theme) {
+        icon = theme;
+        if (Build.VERSION.SDK_INT >= 31) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    int style = getResources().getIdentifier("Start" + theme, "style", getPackageName());
+                    getSplashScreen().setSplashScreenTheme(style);
+                }
+            });
+        }
+    }
+
+    /**
+     * Swaps the launcher entry. Only while the game is off the screen: some
+     * systems close an app whose entry changes.
+     */
+    private void applyIcon() {
+        int chosen = icon;
+        if (chosen < 0) return;
+        // The new entry first, so the launcher always has one.
+        enable(chosen, true);
+        for (int i = 0; i < ICONS.length; i++) {
+            if (i != chosen) enable(i, false);
+        }
+    }
+
+    private void enable(int i, boolean on) {
+        PackageManager manager = getPackageManager();
+        ComponentName entry = new ComponentName(getPackageName(), getPackageName() + ICONS[i]);
+        int state = manager.getComponentEnabledSetting(entry);
+        boolean now = state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            ? i == 0 : state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        if (now != on) {
+            manager.setComponentEnabledSetting(entry,
+                on ? PackageManager.COMPONENT_ENABLED_STATE_ENABLED : PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP);
+        }
     }
 }

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Start0" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#0E0C20</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon0</item>
+    </style>
+    <style name="Start1" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#07182A</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon1</item>
+    </style>
+    <style name="Start2" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#0C170F</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon2</item>
+    </style>
+    <style name="Start3" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#1F101D</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon3</item>
+    </style>
+    <style name="Start4" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#0B0B0D</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon4</item>
+    </style>
+    <style name="Start5" parent="@android:style/Theme.NoTitleBar.Fullscreen">
+        <item name="android:windowSplashScreenBackground">#DDD6CA</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/icon5</item>
+    </style>
+</resources>

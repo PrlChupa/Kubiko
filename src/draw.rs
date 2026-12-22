@@ -28,6 +28,9 @@ pub struct Theme {
     pub text: Color,
     /// Block colors, indexed by `color - 1`.
     pub blocks: [Color; 6],
+    /// App icon: left blocks, right blocks, the hovering piece. Read by
+    /// tools/make_icon.py: run it after changing any theme.
+    pub icon: [Color; 3],
 }
 
 pub static THEMES: [Theme; 6] = [
@@ -44,6 +47,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0xA8A1D4),
         text: hex(0xFFFFFF),
         blocks: [hex(0xFF6B82), hex(0xFFB045), hex(0x5CDB85), hex(0x4FC2FA), hex(0x8C85FF), hex(0xED7AE6)],
+        icon: [hex(0x8C85FF), hex(0x4FC2FA), hex(0xFF6B82)],
     },
     // Ocean
     Theme {
@@ -58,6 +62,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0x93B8CC),
         text: hex(0xFFFFFF),
         blocks: [hex(0xF4978E), hex(0xF8C471), hex(0x7FD8BE), hex(0x6EC6FF), hex(0x9AA8F0), hex(0xC9A0DC)],
+        icon: [hex(0x6EC6FF), hex(0x7FD8BE), hex(0xF4978E)],
     },
     // Forest
     Theme {
@@ -72,6 +77,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0xA3BCA8),
         text: hex(0xFFFFFF),
         blocks: [hex(0xE5857B), hex(0xE9B35F), hex(0x8FC866), hex(0x66BFB0), hex(0x8FA6D8), hex(0xC793BE)],
+        icon: [hex(0x8FC866), hex(0x66BFB0), hex(0xE9B35F)],
     },
     // Sunset
     Theme {
@@ -86,6 +92,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0xD5ADBE),
         text: hex(0xFFFFFF),
         blocks: [hex(0xFF7A85), hex(0xFFA85C), hex(0xE9D16C), hex(0x73CFC0), hex(0x9C9CF0), hex(0xE58AC9)],
+        icon: [hex(0xFF7A85), hex(0xFFA85C), hex(0x9C9CF0)],
     },
     // Graphite
     Theme {
@@ -100,6 +107,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0x9A9AA4),
         text: hex(0xFFFFFF),
         blocks: [hex(0xD97B7B), hex(0xD9A86C), hex(0x8DBF8B), hex(0x7AAFD1), hex(0x9D96CF), hex(0xC98BB8)],
+        icon: [hex(0x9A9AA4), hex(0x6A6A74), hex(0xD9A86C)],
     },
     // Light
     Theme {
@@ -114,6 +122,7 @@ pub static THEMES: [Theme; 6] = [
         muted: hex(0x6F6A7D),
         text: hex(0x2B2838),
         blocks: [hex(0xEF6F7A), hex(0xF2A03D), hex(0x4DBD74), hex(0x3FA7E0), hex(0x7C74E8), hex(0xD96BD0)],
+        icon: [hex(0x3FA7E0), hex(0x4DBD74), hex(0xEF6F7A)],
     },
 ];
 

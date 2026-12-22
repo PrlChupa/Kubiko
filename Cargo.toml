@@ -1,6 +1,6 @@
 [package]
 name = "kubiko"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2021"
 license = "MIT"
 description = "A small, fast, forgiving open-source block puzzle"
