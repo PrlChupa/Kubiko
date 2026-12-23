@@ -3,6 +3,10 @@
 Маленькая, быстрая и добрая блок-головоломка с открытым кодом, написанная на Rust.
 *A small, fast and forgiving open-source block puzzle written in Rust.*
 
+[![Ролик Kubiko](promo/preview.webp)](https://github.com/PrlChupa/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4)
+
+[Смотреть ролик со звуком](https://github.com/PrlChupa/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4) (20 секунд). Снят на движке игры, исходники в [promo/source](promo/source).
+
 ## Скачать
 
 Готовые файлы — на странице [релизов](https://github.com/PrlChupa/Kubiko/releases/latest):
