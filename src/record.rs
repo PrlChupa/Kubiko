@@ -10,20 +10,21 @@ use std::io::Write;
 use std::time::Instant;
 
 pub struct Recorder {
-    file: Option<File>,
-    start: Instant,
+    /// The log and when it began.
+    file: Option<(File, Instant)>,
 }
 
 impl Recorder {
     pub fn new() -> Self {
         let file = std::env::var_os("KUBIKO_LOG")
-            .and_then(|path| File::options().create(true).append(true).open(path).ok());
-        Recorder { file, start: Instant::now() }
+            .and_then(|path| File::options().create(true).append(true).open(path).ok())
+            .map(|file| (file, Instant::now()));
+        Recorder { file }
     }
 
     pub fn log(&mut self, event: &str, details: &str, game: &Game) {
-        if let Some(file) = &mut self.file {
-            let ms = self.start.elapsed().as_millis();
+        if let Some((file, start)) = &mut self.file {
+            let ms = start.elapsed().as_millis();
             let _ = writeln!(file, "{ms}|{event}|{details}|{}", game.serialize());
         }
     }

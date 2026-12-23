@@ -46,6 +46,17 @@
 cargo run --release
 ```
 
+## Версия для браузера
+
+Вся игра в одном файле `dist/Kubiko.html`: открывается двойным щелчком, работает без интернета,
+правила и раздача фигур те же, это тот же код на Rust, собранный в WebAssembly.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo build --release --target wasm32-unknown-unknown
+python tools/make_web.py   # нужен Pillow
+```
+
 ## Сборка APK для Android
 
 Нужны JDK, Android SDK и NDK. Команды выполняются в bash (в Windows — Git Bash):

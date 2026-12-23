@@ -7,4 +7,8 @@ fn main() {
         let object = std::path::Path::new(&target("CARGO_MANIFEST_DIR")).join("windows/icon.o");
         println!("cargo:rustc-link-arg-bins={}", object.display());
     }
+    // The page provides the browser's functions (web/page.html).
+    if target("CARGO_CFG_TARGET_ARCH") == "wasm32" {
+        println!("cargo:rustc-link-arg-bins=--allow-undefined");
+    }
 }

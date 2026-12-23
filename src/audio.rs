@@ -1,7 +1,6 @@
 //! Every sound is synthesized at startup, so the game ships no audio files.
 
 use macroquad::audio::{self, PlaySoundParams, Sound};
-use std::sync::mpsc::{channel, Receiver};
 
 const RATE: u32 = 44_100;
 pub const TRACKS: usize = 5;
@@ -28,19 +27,35 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     out
 }
 
-/// Add a warm, almost pure tone. Notes past the end wrap around so loops are seamless.
-fn note(buf: &mut [f32], start: f32, freq: f32, len: f32, gain: f32, attack: f32) {
-    let first = (start * RATE as f32) as usize;
-    let count = (len * RATE as f32) as usize;
-    for i in 0..count {
-        let t = i as f32 / RATE as f32;
-        // Smooth rise and fall: no clicks and nothing that sounds struck.
-        let rise = 0.5 - 0.5 * (std::f32::consts::PI * (t / attack).min(1.0)).cos();
-        let env = rise * (1.0 - t / len).powi(2);
-        let phase = TAU * freq * t;
-        let v = phase.sin() + 0.08 * (2.0 * phase).sin();
-        let j = (first + i) % buf.len();
-        buf[j] += v * env * gain;
+/// A warm, almost pure tone.
+#[derive(Clone, Copy)]
+struct Note {
+    start: f32,
+    freq: f32,
+    len: f32,
+    gain: f32,
+    attack: f32,
+}
+
+impl Note {
+    fn count(&self) -> usize {
+        (self.len * RATE as f32) as usize
+    }
+
+    /// Adds some of its samples to a tune. Those past the end wrap around, so
+    /// loops are seamless.
+    fn add(&self, buf: &mut [f32], samples: std::ops::Range<usize>) {
+        let first = (self.start * RATE as f32) as usize;
+        for i in samples {
+            let t = i as f32 / RATE as f32;
+            // Smooth rise and fall: no clicks and nothing that sounds struck.
+            let rise = 0.5 - 0.5 * (std::f32::consts::PI * (t / self.attack).min(1.0)).cos();
+            let env = rise * (1.0 - t / self.len).powi(2);
+            let phase = TAU * self.freq * t;
+            let v = phase.sin() + 0.08 * (2.0 * phase).sin();
+            let j = (first + i) % buf.len();
+            buf[j] += v * env * self.gain;
+        }
     }
 }
 
@@ -57,7 +72,8 @@ fn tone(notes: &[i32], step: f32, len: f32, gain: f32, attack: f32) -> Vec<u8> {
     let total = step * notes.len() as f32 + len;
     let mut buf = vec![0.0; (total * RATE as f32) as usize];
     for (i, &n) in notes.iter().enumerate() {
-        note(&mut buf, i as f32 * step, freq(n), len, gain, attack);
+        let note = Note { start: i as f32 * step, freq: freq(n), len, gain, attack };
+        note.add(&mut buf, 0..note.count());
     }
     wav(&buf)
 }
@@ -136,25 +152,104 @@ const LIBRARY: [Track; TRACKS] = [
     },
 ];
 
-fn music_samples(track: usize) -> Vec<f32> {
-    let t = &LIBRARY[track % TRACKS];
-    let mut buf = vec![0.0; (t.bar * t.chords.len() as f32 * RATE as f32) as usize];
-    for (i, chord) in t.chords.iter().enumerate() {
-        let start = i as f32 * t.bar;
-        for &n in chord {
-            // Two slightly detuned voices give a slow shimmer.
-            note(&mut buf, start, freq(n), t.bar * 1.6, 0.045, t.pad_attack);
-            note(&mut buf, start, freq(n) * 1.003, t.bar * 1.6, 0.03, t.pad_attack * 1.2);
+/// Writes a tune, all at once or a little at a time.
+struct Composer {
+    buf: Vec<f32>,
+    notes: Vec<Note>,
+    /// Samples of the last note that are ready.
+    ready: usize,
+}
+
+impl Composer {
+    fn new(track: usize) -> Self {
+        let t = &LIBRARY[track % TRACKS];
+        let mut notes = Vec::new();
+        let mut note = |start, freq, len, gain, attack| notes.push(Note { start, freq, len, gain, attack });
+        for (i, chord) in t.chords.iter().enumerate() {
+            let start = i as f32 * t.bar;
+            for &n in chord {
+                // Two slightly detuned voices give a slow shimmer.
+                note(start, freq(n), t.bar * 1.6, 0.045, t.pad_attack);
+                note(start, freq(n) * 1.003, t.bar * 1.6, 0.03, t.pad_attack * 1.2);
+            }
+        }
+        for &(bar, at, n) in t.melody {
+            let start = bar as f32 * t.bar + at;
+            for (echo, gain) in [(0.0, 0.055), (0.75, 0.022), (1.5, 0.009)] {
+                note(start + echo, freq(n), t.note_len, gain, t.note_attack);
+            }
+        }
+        let length = (t.bar * t.chords.len() as f32 * RATE as f32) as usize;
+        Composer { buf: vec![0.0; length], notes, ready: 0 }
+    }
+
+    /// Works out up to `samples` more; true when the tune is finished.
+    fn work(&mut self, samples: usize) -> bool {
+        let Some(note) = self.notes.last() else { return true };
+        let to = (self.ready + samples).min(note.count());
+        note.add(&mut self.buf, self.ready..to);
+        self.ready = to;
+        if to == note.count() {
+            self.notes.pop();
+            self.ready = 0;
+        }
+        self.notes.is_empty()
+    }
+
+    fn finish(mut self) -> Vec<f32> {
+        while !self.work(usize::MAX / 2) {}
+        self.buf.iter_mut().for_each(|s| *s *= 1.8);
+        self.buf
+    }
+}
+
+/// A tune on its way: composed on another thread or, in the browser, which has
+/// none for us, between frames.
+#[cfg(not(target_arch = "wasm32"))]
+struct Pending(std::sync::mpsc::Receiver<Vec<u8>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Pending {
+    fn new(track: usize) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(wav(&Composer::new(track).finish()));
+        });
+        Pending(rx)
+    }
+
+    async fn poll(&mut self) -> Option<Option<Sound>> {
+        let bytes = self.0.try_recv().ok()?;
+        Some(load(bytes).await)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+enum Pending {
+    Composing(Composer),
+    /// The browser decodes in the background; waiting here would skip frames.
+    Decoding(macroquad::experimental::coroutines::Coroutine<Option<Sound>>),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Pending {
+    fn new(track: usize) -> Self {
+        Pending::Composing(Composer::new(track))
+    }
+
+    async fn poll(&mut self) -> Option<Option<Sound>> {
+        use macroquad::experimental::coroutines::start_coroutine;
+        match self {
+            Pending::Composing(composer) => {
+                if composer.work(50_000) {
+                    let done = std::mem::replace(composer, Composer { buf: Vec::new(), notes: Vec::new(), ready: 0 });
+                    *self = Pending::Decoding(start_coroutine(load(wav(&done.finish()))));
+                }
+                None
+            }
+            Pending::Decoding(sound) => sound.retrieve(),
         }
     }
-    for &(bar, at, n) in t.melody {
-        let start = bar as f32 * t.bar + at;
-        for (echo, gain) in [(0.0, 0.055), (0.75, 0.022), (1.5, 0.009)] {
-            note(&mut buf, start + echo, freq(n), t.note_len, gain, t.note_attack);
-        }
-    }
-    buf.iter_mut().for_each(|s| *s *= 1.8);
-    buf
 }
 
 /// Seconds before the game moves on to the next tune by itself.
@@ -174,8 +269,7 @@ pub struct Audio {
     muted: bool,
     track: usize,
     elapsed: f32,
-    /// A tune being composed on another thread.
-    pending: Option<Receiver<Vec<u8>>>,
+    pending: Option<Pending>,
 }
 
 async fn load(bytes: Vec<u8>) -> Option<Sound> {
@@ -216,22 +310,21 @@ impl Audio {
     pub fn select(&mut self, track: usize) {
         self.track = track % TRACKS;
         self.elapsed = 0.0;
-        let (tx, rx) = channel();
-        let track = self.track;
-        std::thread::spawn(move || {
-            let _ = tx.send(wav(&music_samples(track)));
-        });
-        self.pending = Some(rx);
+        self.pending = Some(Pending::new(self.track));
     }
 
     pub async fn update(&mut self, dt: f32) {
-        if let Some(bytes) = self.pending.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        let ready = match &mut self.pending {
+            Some(pending) => pending.poll().await,
+            None => None,
+        };
+        if let Some(sound) = ready {
             self.pending = None;
             if let Some(old) = self.fading.take() {
                 audio::stop_sound(&old);
             }
             self.fading = self.music.take();
-            self.music = load(bytes).await;
+            self.music = sound;
             self.fade = 0.0;
             if let Some(m) = &self.music {
                 audio::play_sound(m, PlaySoundParams { looped: true, volume: 0.0 });
@@ -308,7 +401,7 @@ mod tests {
     #[test]
     fn every_tune_is_quiet_and_loops_without_a_click() {
         for track in 0..TRACKS {
-            let m = music_samples(track);
+            let m = Composer::new(track).finish();
             let peak = m.iter().fold(0f32, |a, s| a.max(s.abs()));
             let jump = m
                 .windows(2)

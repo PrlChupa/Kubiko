@@ -1,4 +1,4 @@
-//! The few things that differ between desktop and Android.
+//! The few things that differ between desktop, Android and the browser.
 
 use std::path::PathBuf;
 
@@ -82,7 +82,72 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "android"))]
+/// The browser: `web/page.html` provides these functions.
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    use std::path::{Path, PathBuf};
+
+    extern "C" {
+        /// Copies the save (0) or the locale (1) if it fits; returns its length.
+        fn kubiko_read(what: u32, to: *mut u8, room: usize) -> usize;
+        fn kubiko_store(text: *const u8, len: usize);
+        fn kubiko_vibrate(ms: u32);
+        fn kubiko_theme(theme: u32);
+    }
+
+    /// The engine's loader compares this with the version of the page's code.
+    #[no_mangle]
+    pub extern "C" fn kubiko_crate_version() -> u32 {
+        1
+    }
+
+    fn read(what: u32) -> String {
+        let mut bytes = vec![0; 16 * 1024];
+        let len = unsafe { kubiko_read(what, bytes.as_mut_ptr(), bytes.len()) };
+        bytes.truncate(len);
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+
+    pub fn load() -> String {
+        read(0)
+    }
+
+    pub fn locale() -> String {
+        read(1)
+    }
+
+    pub fn store(text: &str) {
+        unsafe { kubiko_store(text.as_ptr(), text.len()) }
+    }
+
+    pub fn vibrate(ms: u32) {
+        unsafe { kubiko_vibrate(ms) }
+    }
+
+    /// The page and its tab take the colors of the theme.
+    pub fn set_icon(theme: usize) {
+        unsafe { kubiko_theme(theme as u32) }
+    }
+
+    pub fn startup_icon() -> Option<macroquad::miniquad::conf::Icon> {
+        None
+    }
+
+    pub fn to_background() {}
+
+    /// A page is as new as its file.
+    pub const CAN_UPDATE: bool = false;
+    pub fn download(_url: &str, _path: &Path) {}
+    pub fn install(_path: &Path) -> Option<bool> {
+        None
+    }
+    pub fn remove_replaced() {}
+    pub fn data_dir() -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 mod imp {
     use macroquad::miniquad::conf::Icon;
 
@@ -258,16 +323,22 @@ pub fn remove_old_updates() {
     imp::remove_replaced();
 }
 
+#[cfg(target_arch = "wasm32")]
+pub use imp::{load, store};
+
+#[cfg(not(target_arch = "wasm32"))]
 fn save_path() -> Option<PathBuf> {
     imp::data_dir().map(|d| d.join("save.txt"))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load() -> String {
     save_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Write through a temporary file so a killed app never leaves half a save.
 pub fn store(text: &str) {
     let Some(path) = save_path() else { return };

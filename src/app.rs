@@ -220,7 +220,7 @@ impl App {
         if app.settings.updates {
             app.updater.check();
         }
-        if cfg!(target_os = "android") {
+        if cfg!(any(target_os = "android", target_arch = "wasm32")) {
             platform::set_icon(app.settings.theme);
         }
         app.recorder.log("open", env!("CARGO_PKG_VERSION"), &app.game);
@@ -304,7 +304,7 @@ impl App {
             (_, Modal::Update) => self.postpone(),
             (Screen::Play, _) => self.goto(Screen::Home),
             (Screen::Home, _) => {
-                if cfg!(target_os = "android") {
+                if cfg!(any(target_os = "android", target_arch = "wasm32")) {
                     platform::to_background();
                 } else {
                     self.quit = true;
@@ -1146,7 +1146,10 @@ impl App {
         self.painter.rrect(panel, 26.0, th.panel);
         let list = Rect::new(panel.x + 20.0, panel.y + 72.0, panel.w - 40.0, panel.h - 92.0);
         let max = (LANGS.len() as f32 * ROW - list.h).max(0.0);
-        self.scroll = (self.scroll - mouse_wheel().1.signum() * ROW).clamp(0.0, max);
+        let wheel = mouse_wheel().1;
+        if wheel != 0.0 {
+            self.scroll = (self.scroll - wheel.signum() * ROW).clamp(0.0, max);
+        }
 
         let mut chosen = None;
         let down = is_mouse_button_down(MouseButton::Left);

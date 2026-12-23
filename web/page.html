@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kubiko</title>
+<meta name="description" content="Kubiko — спокойная блок-головоломка, в которой нельзя проиграть">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#171330">
+<link rel="icon" id="icon" href="{{ICON}}">
+<style>
+html, body { margin: 0; height: 100%; overflow: hidden; background: #171330; overscroll-behavior: none; }
+canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#note { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
+  color: #a8a1d4; font: 600 18px/1.5 Roboto, "Segoe UI", system-ui, sans-serif; text-align: center; }
+</style>
+</head>
+<body>
+<!-- Kubiko {{VERSION}}: github.com/PrlChupa/Kubiko, built by tools/make_web.py.
+     Everything is inside this file and it never goes online.
+     MIT license; the font is Roboto; the engine is macroquad (MIT / Apache-2.0). -->
+<div id="note"><noscript>Для игры нужен JavaScript.<br>The game needs JavaScript.</noscript></div>
+<canvas id="glcanvas" tabindex="1"></canvas>
+<script>
+"use strict";
+const kubikoNote = (text) => { document.getElementById("note").textContent = text; };
+// Sound sleeps while the page is hidden.
+const kubikoSound = [];
+var register_plugin;  // the engine's code forgets to declare it
+for (const name of ["AudioContext", "webkitAudioContext"]) {
+  const Original = window[name];
+  if (Original) window[name] = class extends Original { constructor(...a) { super(...a); kubikoSound.push(this); } };
+}
+let kubikoTouched = false;
+for (const kind of ["pointerdown", "keydown"]) addEventListener(kind, () => { kubikoTouched = true; }, true);
+document.addEventListener("visibilitychange", () => {
+  for (const c of kubikoSound) {
+    if (document.hidden) c.suspend(); else if (kubikoTouched) c.resume();
+  }
+});
+</script>
+<script type="text/plain" id="program">{{PROGRAM}}</script>
+<script>{{ENGINE}}</script>
+<script>
+"use strict";
+(() => {
+  const KEY = "kubiko";
+  const COLORS = {{COLORS}}, ICONS = {{ICONS}};
+  let memory = "";  // the save, when the browser keeps none for us
+  const saved = () => { try { return localStorage.getItem(KEY) ?? memory; } catch { return memory; } };
+  const bytes = (at, len) => new Uint8Array(wasm_memory.buffer, at, len);
+  miniquad_add_plugin({
+    name: "kubiko", version: 1,
+    register_plugin(to) {
+      to.env.kubiko_read = (what, at, room) => {
+        const text = new TextEncoder().encode(what === 0 ? saved() : navigator.language || "");
+        if (text.length > room) return 0;
+        bytes(at, text.length).set(text);
+        return text.length;
+      };
+      to.env.kubiko_store = (at, len) => {
+        memory = new TextDecoder().decode(bytes(at, len));
+        try { localStorage.setItem(KEY, memory); } catch { }
+      };
+      to.env.kubiko_vibrate = (ms) => { if (kubikoTouched && navigator.vibrate) navigator.vibrate(ms); };
+      to.env.kubiko_theme = (i) => {
+        document.getElementById("icon").href = ICONS[i];
+        document.querySelector("meta[name=theme-color]").content = COLORS[i];
+        document.documentElement.style.background = document.body.style.background = COLORS[i];
+      };
+    },
+  });
+  const failed = (e) => {
+    console.error(e);
+    kubikoNote("Этот браузер не смог запустить игру. Откройте файл в свежем Chrome, Edge, Firefox или Safari. / Please open this file in a recent Chrome, Edge, Firefox or Safari.");
+    document.getElementById("glcanvas").remove();
+  };
+  if (!window.WebAssembly || !document.createElement("canvas").getContext("webgl")) return failed("no WebAssembly or WebGL");
+  const program = Uint8Array.from(atob(document.getElementById("program").textContent.trim()), (c) => c.charCodeAt(0));
+  // The engine's loader fetches the program: hand it the one in this page.
+  window.fetch = () => Promise.resolve(new Response(program, { headers: { "Content-Type": "application/wasm" } }));
+  document.getElementById("glcanvas").focus();
+  load("kubiko.wasm");
+})();
+</script>
+</body>
+</html>

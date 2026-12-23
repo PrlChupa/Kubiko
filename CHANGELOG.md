@@ -2,6 +2,10 @@
 
 Строки вида `- по-русски / in English`: игра показывает их в окне «Что нового».
 
+## 0.10.0
+- Kubiko теперь играется и в браузере: один файл Kubiko.html, без установки и интернета / Kubiko now also plays in a browser: one file, Kubiko.html, nothing to install, no internet needed
+- Список языков прокручивается до конца / The language list scrolls all the way
+
 ## 0.9.0
 - Игра сама сообщает о новой версии, скачивает и ставит её / The game tells you about a new version, downloads and installs it
 - В настройках видно версию и что в ней нового / Settings show the version and what is new in it
