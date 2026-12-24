@@ -9,6 +9,9 @@
 
 ## Скачать
 
+**Играть сразу, без установки** (iPhone, Android, компьютер): в Telegram — [@PlayKubiko_bot](https://t.me/PlayKubiko_bot),
+в браузере — [prlchupa.github.io/Kubiko](https://prlchupa.github.io/Kubiko/).
+
 Готовые файлы — на странице [релизов](https://github.com/PrlChupa/Kubiko/releases/latest):
 
 - **Windows:** `Kubiko.exe`
@@ -68,6 +71,7 @@ KUBIKO_BOT_TOKEN=... python tools/telegram.py https://адрес/страниц�
 ```
 
 Токен бота в репозиторий не попадает.
+Выложенная страница — ветка `gh-pages`: это `dist/Kubiko.html` под именем `index.html`.
 
 ## Сборка APK для Android
 
