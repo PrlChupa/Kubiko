@@ -16,13 +16,14 @@ def icon(theme):
     Image.frombytes('RGBA', (64, 64), (ROOT / f'assets/icon/{theme}/64.rgba').read_bytes()).save(out, 'PNG', optimize=True)
     return 'data:image/png;base64,' + base64.b64encode(out.getvalue()).decode()
 
-colors = ['#' + c.lower() for c in re.findall(r'bg_top: hex\(0x(\w{6})\)', (ROOT / 'src/draw.rs').read_text(encoding='utf-8'))]
+themes = (ROOT / 'src/draw.rs').read_text(encoding='utf-8')
+colors, bottoms = (['#' + c.lower() for c in re.findall(name + r': hex\(0x(\w{6})\)', themes)] for name in ('bg_top', 'bg_bottom'))
 icons = [icon(i) for i in range(len(colors))]
 code = engine.read_text(encoding='utf-8')
 assert '</script' not in code
 parts = {
     'VERSION': package('kubiko')['version'],
-    'ICON': icons[0], 'ICONS': json.dumps(icons), 'COLORS': json.dumps(colors),
+    'ICON': icons[0], 'ICONS': json.dumps(icons), 'COLORS': json.dumps(colors), 'BOTTOMS': json.dumps(bottoms),
     'ENGINE': code,
     'PROGRAM': base64.b64encode((ROOT / 'target/wasm32-unknown-unknown/release/kubiko.wasm').read_bytes()).decode(),
 }

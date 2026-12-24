@@ -11,7 +11,7 @@
 <link rel="icon" id="icon" href="{{ICON}}">
 <style>
 html, body { margin: 0; height: 100%; overflow: hidden; background: #171330; overscroll-behavior: none; }
-canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; outline: none; touch-action: none;
+canvas { display: block; position: fixed; inset: 0 0 auto; width: 100%; height: calc(100% - var(--bottom, 0px)); outline: none; touch-action: none;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 #note { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px;
   color: #a8a1d4; font: 600 18px/1.5 Roboto, "Segoe UI", system-ui, sans-serif; text-align: center; }
@@ -19,7 +19,8 @@ canvas { display: block; position: fixed; inset: 0; width: 100%; height: 100%; o
 </head>
 <body>
 <!-- Kubiko {{VERSION}}: github.com/PrlChupa/Kubiko, built by tools/make_web.py.
-     Everything is inside this file and it never goes online.
+     Everything is inside this file and it never goes online by itself;
+     opened from the bot, it asks Telegram to keep the save.
      MIT license; the font is Roboto; the engine is macroquad (MIT / Apache-2.0). -->
 <div id="note"><noscript>Для игры нужен JavaScript.<br>The game needs JavaScript.</noscript></div>
 <canvas id="glcanvas" tabindex="1"></canvas>
@@ -35,40 +36,133 @@ for (const name of ["AudioContext", "webkitAudioContext"]) {
 }
 let kubikoTouched = false;
 for (const kind of ["pointerdown", "keydown"]) addEventListener(kind, () => { kubikoTouched = true; }, true);
-document.addEventListener("visibilitychange", () => {
+const kubikoHear = (awake) => {
   for (const c of kubikoSound) {
-    if (document.hidden) c.suspend(); else if (kubikoTouched) c.resume();
+    if (!awake) c.suspend(); else if (kubikoTouched && c.state !== "running") c.resume();
   }
-});
+};
+document.addEventListener("visibilitychange", () => kubikoHear(!document.hidden));
+// iPhones allow sound only from the end of a touch, and stop it for calls.
+for (const kind of ["touchend", "click"]) addEventListener(kind, () => kubikoHear(true), true);
+
+// Telegram, when it opened this page: core.telegram.org/bots/webapps.
+// The official script is large and its site is blocked in places, so the few
+// events the game needs are spoken directly.
+const kubikoTelegram = (() => {
+  let launch = location.hash.slice(1);
+  try {
+    if (launch.includes("tgWebAppVersion")) sessionStorage.setItem("kubiko-telegram", launch);
+    else launch = sessionStorage.getItem("kubiko-telegram") || "";  // after a reload
+  } catch { }
+  launch = new URLSearchParams(launch);
+  if (!launch.has("tgWebAppVersion")) return null;
+  const inFrame = window.parent !== window;
+  const say = (eventType, eventData = "") => {
+    if (window.TelegramWebviewProxy) TelegramWebviewProxy.postEvent(eventType, JSON.stringify(eventData));
+    else if (window.external && "notify" in window.external) window.external.notify(JSON.stringify({ eventType, eventData }));
+    else if (inFrame) window.parent.postMessage(JSON.stringify({ eventType, eventData }), "https://web.telegram.org");
+  };
+  const answers = {};
+  const hear = (kind, data) => {
+    if (kind === "custom_method_invoked") {
+      answers[data?.req_id]?.(data);
+      delete answers[data?.req_id];
+    } else if (kind === "visibility_changed") {
+      kubikoHear(data.is_visible);
+    } else if (kind === "safe_area_changed") {
+      document.documentElement.style.setProperty("--bottom", (data?.bottom || 0) + "px");
+    }
+  };
+  window.Telegram = { WebView: { receiveEvent: hear } };
+  window.TelegramGameProxy = { receiveEvent: hear };
+  window.TelegramGameProxy_receiveEvent = hear;
+  if (inFrame) addEventListener("message", (e) => {
+    if (e.source !== window.parent || e.origin !== "https://web.telegram.org") return;
+    try {
+      const { eventType, eventData } = JSON.parse(e.data);
+      if (eventType === "reload_iframe") { say("iframe_will_reload"); location.reload(); } else hear(eventType, eventData);
+    } catch { }
+  });
+  let user = {};
+  try { user = JSON.parse(new URLSearchParams(launch.get("tgWebAppData")).get("user")) || {}; } catch { }
+  const [major, minor = 0] = launch.get("tgWebAppVersion").split(".").map(Number);
+  let calls = 0;
+  if (inFrame) say("iframe_ready", { reload_supported: true });
+  say("web_app_expand");
+  say("web_app_setup_swipe_behavior", { allow_vertical_swipe: false });  // a dragged piece must not drag the window
+  say("web_app_request_safe_area");
+  return {
+    user, say,
+    // The player's own storage in Telegram; null when there is no answer in time.
+    ask: (method, params, patience) => new Promise((done) => {
+      if (major < 6 || (major === 6 && minor < 9)) return done(null);
+      const req_id = "kubiko" + ++calls;
+      answers[req_id] = (data) => done(data.error ? null : data.result);
+      setTimeout(done, patience, null);
+      say("web_app_invoke_custom_method", { req_id, method, params });
+    }),
+  };
+})();
 </script>
 <script type="text/plain" id="program">{{PROGRAM}}</script>
 <script>{{ENGINE}}</script>
 <script>
 "use strict";
-(() => {
-  const KEY = "kubiko";
-  const COLORS = {{COLORS}}, ICONS = {{ICONS}};
+(async () => {
+  const telegram = kubikoTelegram;
+  const KEY = telegram?.user.id ? "kubiko-" + telegram.user.id : "kubiko";  // accounts share a phone
+  const COLORS = {{COLORS}}, BOTTOMS = {{BOTTOMS}}, ICONS = {{ICONS}};
   let memory = "";  // the save, when the browser keeps none for us
+  const best = (text) => Number(/^best=(\d+)/m.exec(text)?.[1] ?? 0);
+  const withBest = (text, n) => n > best(text) ? text.replace(/^best=.*$/m, "best=" + n) : text;
+  let cloudBest = 0, cloudTimer = 0;
+  // Telegram's copy is "time, line break, save": it brings the game to the player's other devices.
+  const toCloud = () => {
+    if (!cloudTimer) return;
+    clearTimeout(cloudTimer);
+    cloudTimer = 0;
+    telegram.ask("saveStorageValue", { key: "save", value: Date.now() + "\n" + withBest(memory, cloudBest) }, 5000);
+  };
+  const fromCloud = (value) => {
+    if (!value) return;
+    const cut = value.indexOf("\n"), time = Number(value.slice(0, cut)), text = value.slice(cut + 1);
+    cloudBest = best(text);
+    let mine = 0;
+    try { mine = Number(localStorage.getItem(KEY + "-time")); } catch { }
+    memory = time > mine ? withBest(text, best(saved())) : withBest(saved(), cloudBest);
+    try { localStorage.setItem(KEY, memory); } catch { }
+  };
   const saved = () => { try { return localStorage.getItem(KEY) ?? memory; } catch { return memory; } };
   const bytes = (at, len) => new Uint8Array(wasm_memory.buffer, at, len);
   miniquad_add_plugin({
     name: "kubiko", version: 1,
     register_plugin(to) {
       to.env.kubiko_read = (what, at, room) => {
-        const text = new TextEncoder().encode(what === 0 ? saved() : navigator.language || "");
+        const text = new TextEncoder().encode(what === 0 ? saved() : telegram?.user.language_code || navigator.language || "");
         if (text.length > room) return 0;
         bytes(at, text.length).set(text);
         return text.length;
       };
       to.env.kubiko_store = (at, len) => {
         memory = new TextDecoder().decode(bytes(at, len));
-        try { localStorage.setItem(KEY, memory); } catch { }
+        try {
+          localStorage.setItem(KEY, memory);
+          localStorage.setItem(KEY + "-time", Date.now());
+        } catch { }
+        if (telegram && !cloudTimer) cloudTimer = setTimeout(toCloud, 2000);
       };
-      to.env.kubiko_vibrate = (ms) => { if (kubikoTouched && navigator.vibrate) navigator.vibrate(ms); };
+      to.env.kubiko_vibrate = (ms) => {
+        // iPhones cannot vibrate from a page, but Telegram can do it for us.
+        if (telegram) telegram.say("web_app_trigger_haptic_feedback", { type: "impact", impact_style: ms <= 10 ? "light" : ms < 50 ? "medium" : "heavy" });
+        else if (kubikoTouched && navigator.vibrate) navigator.vibrate(ms);
+      };
       to.env.kubiko_theme = (i) => {
         document.getElementById("icon").href = ICONS[i];
         document.querySelector("meta[name=theme-color]").content = COLORS[i];
-        document.documentElement.style.background = document.body.style.background = COLORS[i];
+        document.documentElement.style.background = document.body.style.background = telegram ? BOTTOMS[i] : COLORS[i];
+        telegram?.say("web_app_set_header_color", { color: COLORS[i] });
+        telegram?.say("web_app_set_background_color", { color: COLORS[i] });
+        telegram?.say("web_app_set_bottom_bar_color", { color: BOTTOMS[i] });
       };
     },
   });
@@ -81,8 +175,19 @@ document.addEventListener("visibilitychange", () => {
   const program = Uint8Array.from(atob(document.getElementById("program").textContent.trim()), (c) => c.charCodeAt(0));
   // The engine's loader fetches the program: hand it the one in this page.
   window.fetch = () => Promise.resolve(new Response(program, { headers: { "Content-Type": "application/wasm" } }));
-  document.getElementById("glcanvas").focus();
+  if (telegram) {
+    telegram.say("web_app_ready");
+    // A player without a save here waits longer: the record may be in Telegram.
+    const kept = await telegram.ask("getStorageValues", { keys: ["save"] }, saved() ? 800 : 2500);
+    fromCloud(kept?.save);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) toCloud(); });
+    addEventListener("pagehide", toCloud);
+  }
+  const canvas = document.getElementById("glcanvas");
+  canvas.focus();
   load("kubiko.wasm");
+  // The window grows and shrinks inside Telegram without always telling the engine.
+  if (window.ResizeObserver) new ResizeObserver(() => { if (wasm_exports) window.onresize?.(); }).observe(canvas);
 })();
 </script>
 </body>

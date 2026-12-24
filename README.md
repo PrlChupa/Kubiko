@@ -57,6 +57,18 @@ cargo build --release --target wasm32-unknown-unknown
 python tools/make_web.py   # нужен Pillow
 ```
 
+## Telegram
+
+Та же страница умеет работать мини-приложением Telegram: сохраняет игру в хранилище Telegram
+(она продолжается на другом устройстве), вибрирует и на iPhone, берёт язык из Telegram.
+Страницу нужно выложить по адресу с https, а потом подключить к боту:
+
+```
+KUBIKO_BOT_TOKEN=... python tools/telegram.py https://адрес/страницы/
+```
+
+Токен бота в репозиторий не попадает.
+
 ## Сборка APK для Android
 
 Нужны JDK, Android SDK и NDK. Команды выполняются в bash (в Windows — Git Bash):
