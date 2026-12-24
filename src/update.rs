@@ -9,7 +9,7 @@ use crate::platform;
 use std::path::PathBuf;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const RELEASES: &str = "https://github.com/PrlChupa/Kubiko/releases";
+const RELEASES: &str = "https://github.com/TomiRoba/Kubiko/releases";
 const FILE: &str = if cfg!(target_os = "android") { "Kubiko.apk" } else { "Kubiko.exe" };
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 

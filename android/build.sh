@@ -34,7 +34,7 @@ for abi in $ABIS; do
   esac
   var="CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER"
   # 16 KB page alignment is required by new Android devices.
-  env "$var=$BIN/$clang$CMD" RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384" \
+  env "$var=$BIN/$clang$CMD" RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 ${RUSTFLAGS:-}" \
     cargo rustc --release --lib --target "$triple" --crate-type cdylib
   mkdir -p "$OUT/stage/lib/$abi"
   cp "target/$triple/release/libkubiko.so" "$OUT/stage/lib/$abi/"

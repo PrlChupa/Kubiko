@@ -3,16 +3,16 @@
 Маленькая, быстрая и добрая блок-головоломка с открытым кодом, написанная на Rust.
 *A small, fast and forgiving open-source block puzzle written in Rust.*
 
-[![Ролик Kubiko](promo/preview.webp)](https://github.com/PrlChupa/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4)
+[![Ролик Kubiko](promo/preview.webp)](https://github.com/TomiRoba/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4)
 
-[Смотреть ролик со звуком](https://github.com/PrlChupa/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4) (20 секунд). Снят на движке игры, исходники в [promo/source](promo/source).
+[Смотреть ролик со звуком](https://github.com/TomiRoba/Kubiko/releases/download/v0.9.0/Kubiko-promo.mp4) (20 секунд). Снят на движке игры, исходники в [promo/source](promo/source).
 
 ## Скачать
 
 **Играть сразу, без установки** (iPhone, Android, компьютер): в Telegram — [@PlayKubiko_bot](https://t.me/PlayKubiko_bot),
-в браузере — [prlchupa.github.io/Kubiko](https://prlchupa.github.io/Kubiko/).
+в браузере — [tomiroba.github.io/Kubiko](https://tomiroba.github.io/Kubiko/).
 
-Готовые файлы — на странице [релизов](https://github.com/PrlChupa/Kubiko/releases/latest):
+Готовые файлы — на странице [релизов](https://github.com/TomiRoba/Kubiko/releases/latest):
 
 - **Windows:** `Kubiko.exe`
 - **Android 8+:** `Kubiko.apk` (подписан отладочным ключом)
